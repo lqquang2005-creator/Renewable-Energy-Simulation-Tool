@@ -1,0 +1,50 @@
+name: Deploy Web to Vercel
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (wasm32 target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit & regression tests
+        run: cargo test --workspace --locked
+
+      - name: Install Trunk & wasm-opt (binaryen)
+        run: |
+          sudo apt-get update && sudo apt-get install -y binaryen
+          cargo install trunk --locked
+
+      - name: Build Wasm release bundle
+        working-directory: crates/sim-web
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: trunk build --release
+
+      - name: Copy Vercel config into dist
+        run: cp vercel.json crates/sim-web/dist/vercel.json
+
+      - name: Deploy dist/ to Vercel Production
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: npx --yes vercel@latest deploy crates/sim-web/dist --prod --yes --token="${{ secrets.VERCEL_TOKEN }}"

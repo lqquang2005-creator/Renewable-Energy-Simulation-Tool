@@ -1,0 +1,29 @@
+# Rust & Cargo
+/target/
+**/*.rs.bk
+
+# Trunk / Wasm / Web build
+/dist/
+/crates/sim-web/dist/
+
+# Vercel
+/.vercel/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Customer / Private Data (keep customer files local, never commit)
+*.xlsx
+*.xls
+*.csv
+!assets/*.csv
+!crates/sim-core/tests/fixtures/*.csv
+
+# OS & Editor
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
