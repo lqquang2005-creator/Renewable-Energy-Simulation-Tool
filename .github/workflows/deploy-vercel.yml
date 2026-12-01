@@ -14,6 +14,24 @@ jobs:
   test-and-deploy:
     runs-on: ubuntu-latest
     steps:
+      - name: Verify required Repository Secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          missing=0
+          for name in SUPABASE_URL SUPABASE_ANON_KEY VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            val="${!name}"
+            if [ -z "$val" ]; then
+              echo "::error::Missing or empty Repository Secret: $name (must be in Settings -> Secrets and variables -> Actions -> Repository secrets)"
+              missing=1
+            fi
+          done
+          exit $missing
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -47,4 +65,5 @@ jobs:
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-        run: npx --yes vercel@latest deploy crates/sim-web/dist --prod --yes --token="${{ secrets.VERCEL_TOKEN }}"
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: npx --yes vercel@latest deploy crates/sim-web/dist --prod --yes --token="$VERCEL_TOKEN"
