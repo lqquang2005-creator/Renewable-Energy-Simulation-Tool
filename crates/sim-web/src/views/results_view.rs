@@ -1,28 +1,37 @@
-use egui::Color32;
+use egui::{Align, Layout, Sense};
+use egui_extras::{Column, TableBuilder};
+use egui_phosphor::regular;
 use egui_plot::{Bar, BarChart, Legend, Plot};
-use sim_core::models::OfferSimulationResult;
 
-use crate::state::{build_client_export_csv, download_csv, AppTab, EnergySimApp};
-use crate::theme::{
-    card_frame, kpi_card, primary_button, ACCENT_BLUE, PRIMARY, TEXT_MUTED, TEXT_PRIMARY,
+use crate::components::{
+    badge, card_frame, format_compact_usd, format_grouped_f64, format_usd_grouped,
+    format_year_tick, kpi_card, primary_button, render_donut_with_legend, secondary_button,
+    segmented_pills, table_cell, table_header_cell, table_mono_cell, table_text_cell,
+    year_grid_spacer, DonutSegment,
 };
+use crate::state::{AppTab, DonutMode, EnergySimApp};
+use crate::theme::{palette, semibold_font};
+use crate::views::shell::is_narrow_viewport;
 
 pub fn render_results_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui::Context) {
+    let p = palette(ui);
+    let narrow = is_narrow_viewport(ctx);
+
     if app.results.is_empty() {
-        card_frame().show(ui, |ui| {
+        card_frame(p).show(ui, |ui| {
             ui.label(
                 egui::RichText::new("No simulation results yet.")
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
+                    .font(semibold_font(16.0))
+                    .color(p.text_primary),
             );
+            ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "Configure at least one offer in Step 2 and click 'Run 2022–2025 Simulation'.",
+                    "Configure at least one offer in Offers & Params and click 'Run 2022–2025 Simulation'.",
                 )
-                .color(TEXT_MUTED),
+                .color(p.text_muted),
             );
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             if primary_button(ui, "Go to Offers & Params").clicked() {
                 app.active_tab = AppTab::OffersParams;
             }
@@ -31,37 +40,28 @@ pub fn render_results_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui
     }
 
     // 1. Multi-Offer Comparison Summary Table
-    card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
+    card_frame(p).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 egui::RichText::new("Multi-Offer Comparison (4-Year Sum, 2022–2025)")
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
+                    .font(semibold_font(16.0))
+                    .color(p.text_primary),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, "Export Selected CSV").clicked() {
-                    let selected: Vec<&OfferSimulationResult> = app
-                        .results
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| {
-                            app.offer_drafts
-                                .get(*i)
-                                .map(|d| d.selected_for_export)
-                                .unwrap_or(true)
-                        })
-                        .map(|(_, r)| r)
-                        .collect();
-                    let csv = build_client_export_csv(&selected);
-                    download_csv("energy_sim_client_offers.csv", &csv);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(
+                    ui,
+                    &format!("{} Export Selected CSV", regular::DOWNLOAD_SIMPLE),
+                )
+                .clicked()
+                {
+                    app.export_selected_results_csv();
                 }
                 if app.session.is_some()
                     && app.selected_site_id.is_some()
                     && app.loaded_dataset_id.is_some()
                 {
                     ui.add_enabled_ui(app.sync_busy.is_none(), |ui| {
-                        if ui.button("Save Run Snapshots to Cloud").clicked() {
+                        if secondary_button(ui, "Save Run Snapshots to Cloud").clicked() {
                             app.save_results_to_cloud(ctx);
                         }
                     });
@@ -69,58 +69,112 @@ pub fn render_results_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui
             });
         });
 
-        if let Some((is_err, msg)) = &app.sync_status {
-            ui.add_space(6.0);
-            let (bg, fg) = if *is_err {
-                (crate::theme::ERROR_BG, crate::theme::ERROR_TEXT)
-            } else {
-                (crate::theme::SUCCESS_BG, crate::theme::SUCCESS_TEXT)
-            };
-            crate::theme::banner_frame(bg, fg).show(ui, |ui| {
-                ui.label(egui::RichText::new(msg).color(fg));
-            });
-        }
-
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         egui::ScrollArea::horizontal()
             .id_salt("comparison_table_scroll")
             .show(ui, |ui| {
-                egui::Grid::new("comparison_grid")
-                    .striped(true)
-                    .spacing([18.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Export").strong());
-                        ui.label(egui::RichText::new("Offer").strong());
-                        ui.label(egui::RichText::new("Total Savings (USD)").strong());
-                        ui.label(egui::RichText::new("vPPA Savings (USD)").strong());
-                        ui.label(egui::RichText::new("Total RECs").strong());
-                        ui.label(egui::RichText::new("RE Fulfillment").strong());
-                        ui.label(egui::RichText::new("Cost / vPPA REC").strong());
-                        ui.label(egui::RichText::new("Cost / Total REC").strong());
-                        ui.label(egui::RichText::new("Cost Change %").strong());
-                        ui.end_row();
-
+                TableBuilder::new(ui)
+                    .id_salt("comparison_hairline_table")
+                    .striped(false)
+                    .vscroll(false)
+                    .sense(Sense::hover())
+                    .column(Column::exact(52.0))
+                    .column(Column::initial(210.0).at_least(160.0))
+                    .column(Column::exact(126.0))
+                    .column(Column::exact(126.0))
+                    .column(Column::exact(105.0))
+                    .column(Column::exact(108.0))
+                    .column(Column::exact(118.0))
+                    .column(Column::exact(118.0))
+                    .column(Column::exact(108.0))
+                    .header(30.0, |mut header| {
+                        table_header_cell(&mut header, "Export", false);
+                        table_header_cell(&mut header, "Offer", false);
+                        table_header_cell(&mut header, "Total Savings", true);
+                        table_header_cell(&mut header, "vPPA Savings", true);
+                        table_header_cell(&mut header, "Total RECs", true);
+                        table_header_cell(&mut header, "RE %", true);
+                        table_header_cell(&mut header, "Cost / vPPA REC", true);
+                        table_header_cell(&mut header, "Cost / Total REC", true);
+                        table_header_cell(&mut header, "Cost Change", true);
+                    })
+                    .body(|mut body| {
                         for (idx, res) in app.results.iter().enumerate() {
-                            if let Some(draft) = app.offer_drafts.get_mut(idx) {
-                                ui.checkbox(&mut draft.selected_for_export, "");
-                            } else {
-                                ui.label("-");
-                            }
-                            if ui
-                                .selectable_label(app.selected_result_idx == idx, &res.offer_name)
-                                .clicked()
-                            {
-                                app.selected_result_idx = idx;
-                            }
-                            let s = &res.summary;
-                            ui.label(fmt_usd(s.total_savings_usd));
-                            ui.label(fmt_usd(s.vppa_savings_usd));
-                            ui.label(format!("{:.1}", s.total_recs));
-                            ui.label(format!("{:.1}%", s.total_fulfillment_pct * 100.0));
-                            ui.label(fmt_opt_usd_rec(s.cost_per_vppa_rec_usd));
-                            ui.label(fmt_opt_usd_rec(s.cost_per_total_rec_usd));
-                            ui.label(fmt_opt_pct(s.change_in_total_electricity_cost_pct));
-                            ui.end_row();
+                            let is_selected = app.selected_result_idx == idx;
+                            body.row(34.0, |mut row| {
+                                row.set_selected(false);
+                                table_cell(&mut row, false, |ui| {
+                                    if let Some(draft) = app.offer_drafts.get_mut(idx) {
+                                        ui.checkbox(&mut draft.selected_for_export, "");
+                                    } else {
+                                        ui.label("-");
+                                    }
+                                });
+                                table_cell(&mut row, false, |ui| {
+                                    let color = if is_selected { p.primary } else { p.text_primary };
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&res.offer_name)
+                                                    .font(semibold_font(13.0))
+                                                    .color(color),
+                                            )
+                                            .sense(Sense::click())
+                                            .truncate(),
+                                        )
+                                        .clicked()
+                                    {
+                                        app.selected_result_idx = idx;
+                                    }
+                                });
+
+                                let s = &res.summary;
+                                let sav_color = if s.total_savings_usd >= 0.0 {
+                                    p.success_fg
+                                } else {
+                                    p.error_fg
+                                };
+                                table_mono_cell(
+                                    &mut row,
+                                    &format_usd_grouped(s.total_savings_usd),
+                                    sav_color,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &format_usd_grouped(s.vppa_savings_usd),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &format_grouped_f64(s.total_recs, 1),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &format!("{:.1}%", s.total_fulfillment_pct * 100.0),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &fmt_opt_usd_rec(s.cost_per_vppa_rec_usd),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &fmt_opt_usd_rec(s.cost_per_total_rec_usd),
+                                    p.text_primary,
+                                );
+                                let chg_color = match s.change_in_total_electricity_cost_pct {
+                                    Some(c) if c < 0.0 => p.success_fg,
+                                    Some(c) if c > 0.0 => p.warning_fg,
+                                    _ => p.text_muted,
+                                };
+                                table_mono_cell(
+                                    &mut row,
+                                    &fmt_opt_pct(s.change_in_total_electricity_cost_pct),
+                                    chg_color,
+                                );
+                            });
                         }
                     });
             });
@@ -128,224 +182,457 @@ pub fn render_results_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui
 
     ui.add_space(14.0);
 
-    // 2. Per-Offer Annual Detail & Chart
+    // Extract lightweight scalars for selected offer without cloning interval vectors
     let idx = app.selected_result_idx.min(app.results.len() - 1);
-    let res = &app.results[idx];
+    let offer_name = app.results[idx].offer_name.clone();
+    let s = app.results[idx].summary.clone();
+    let annual_savings: [(f64, f64); 4] = [
+        (app.results[idx].annual[0].vppa_savings_usd, app.results[idx].annual[0].total_savings_usd),
+        (app.results[idx].annual[1].vppa_savings_usd, app.results[idx].annual[1].total_savings_usd),
+        (app.results[idx].annual[2].vppa_savings_usd, app.results[idx].annual[2].total_savings_usd),
+        (app.results[idx].annual[3].vppa_savings_usd, app.results[idx].annual[3].total_savings_usd),
+    ];
+    let metric_rows = build_annual_metric_rows(&app.results[idx]);
 
-    card_frame().show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!("Offer Detail: {}", res.offer_name))
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for (i, r) in app.results.iter().enumerate() {
-                    if ui
-                        .selectable_label(app.selected_result_idx == i, &r.offer_name)
-                        .clicked()
-                    {
-                        app.selected_result_idx = i;
-                    }
+    // 2. Offer Switcher & 4 Bento KPI Cards
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!("Offer Overview: {offer_name}"))
+                .font(semibold_font(16.0))
+                .color(p.text_primary),
+        );
+        if app.results.len() > 1 {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut chosen = app.selected_result_idx;
+                let items: Vec<(usize, &str)> = app
+                    .results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (i, r.offer_name.as_str()))
+                    .collect();
+                if segmented_pills(ui, &mut chosen, &items) {
+                    app.selected_result_idx = chosen;
                 }
             });
-        });
+        }
+    });
 
-        ui.add_space(10.0);
-        let s = &res.summary;
-        ui.horizontal_wrapped(|ui| {
-            kpi_card(
-                ui,
-                "4-Year Total Savings",
-                &fmt_usd(s.total_savings_usd),
-                &format!("vPPA: {}", fmt_usd(s.vppa_savings_usd)),
-            );
-            kpi_card(
-                ui,
-                "RE Fulfillment",
-                &format!("{:.1}%", s.total_fulfillment_pct * 100.0),
-                &format!("{:.0} Total RECs", s.total_recs),
-            );
-            kpi_card(
-                ui,
-                "Cost per Total REC",
-                &fmt_opt_usd_rec(s.cost_per_total_rec_usd),
-                &format!("vPPA-only: {}", fmt_opt_usd_rec(s.cost_per_vppa_rec_usd)),
-            );
-            kpi_card(
-                ui,
-                "Electricity Cost Change",
-                &fmt_opt_pct(s.change_in_total_electricity_cost_pct),
-                "Negative = cost reduction",
-            );
-        });
+    ui.add_space(10.0);
+    let sav_fg = if s.total_savings_usd >= 0.0 {
+        p.success_fg
+    } else {
+        p.error_fg
+    };
+    let sav_bg = if s.total_savings_usd >= 0.0 {
+        p.success_bg
+    } else {
+        p.error_bg
+    };
+    let chg_fg = match s.change_in_total_electricity_cost_pct {
+        Some(c) if c < 0.0 => p.success_fg,
+        Some(c) if c > 0.0 => p.warning_fg,
+        _ => p.text_muted,
+    };
+    let chg_bg = match s.change_in_total_electricity_cost_pct {
+        Some(c) if c < 0.0 => p.success_bg,
+        Some(c) if c > 0.0 => p.warning_bg,
+        _ => p.bg_subtle,
+    };
 
+    ui.horizontal_wrapped(|ui| {
+        kpi_card(
+            ui,
+            regular::CURRENCY_DOLLAR,
+            sav_fg,
+            sav_bg,
+            "4-Year Total Savings",
+            &format_usd_grouped(s.total_savings_usd),
+            &format!("vPPA: {}", format_usd_grouped(s.vppa_savings_usd)),
+        );
+        kpi_card(
+            ui,
+            regular::LEAF,
+            p.primary,
+            p.primary_soft,
+            "RE Fulfillment",
+            &format!("{:.1}%", s.total_fulfillment_pct * 100.0),
+            &format!("{} Total RECs", format_grouped_f64(s.total_recs, 0)),
+        );
+        kpi_card(
+            ui,
+            regular::LIGHTNING,
+            p.accent_blue,
+            p.bg_subtle,
+            "Cost per Total REC",
+            &fmt_opt_usd_rec(s.cost_per_total_rec_usd),
+            &format!("vPPA-only: {}", fmt_opt_usd_rec(s.cost_per_vppa_rec_usd)),
+        );
+        kpi_card(
+            ui,
+            regular::PERCENT,
+            chg_fg,
+            chg_bg,
+            "Electricity Cost Change",
+            &fmt_opt_pct(s.change_in_total_electricity_cost_pct),
+            "Negative = cost reduction",
+        );
+    });
+
+    ui.add_space(14.0);
+
+    // 3. Bento 50/50 Visual Row (Portfolio Donut Card + Annual Savings Bar Chart Card)
+    if narrow {
+        render_donut_bento_card(ui, app, &s);
         ui.add_space(14.0);
+        render_savings_chart_bento_card(ui, &s, &annual_savings, 220.0);
+    } else {
+        let total_w = ui.available_width();
+        let half_w = ((total_w - 14.0) * 0.5).max(320.0);
 
-        // Annual 2022-2025 + 4-Year Sum table
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(half_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(half_w);
+                    render_donut_bento_card(ui, app, &s);
+                },
+            );
+            ui.add_space(14.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(half_w, 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(half_w);
+                    render_savings_chart_bento_card(ui, &s, &annual_savings, 250.0);
+                },
+            );
+        });
+    }
+
+    ui.add_space(14.0);
+
+    // 4. Annual 2022-2025 + 4-Year Sum Breakdown Table
+    card_frame(p).show(ui, |ui| {
+        ui.label(
+            egui::RichText::new("Annual Breakdown & 4-Year Summary")
+                .font(semibold_font(15.5))
+                .color(p.text_primary),
+        );
+        ui.add_space(10.0);
+
         egui::ScrollArea::horizontal()
             .id_salt("annual_detail_scroll")
             .show(ui, |ui| {
-                egui::Grid::new("annual_detail_grid")
-                    .striped(true)
-                    .spacing([20.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(egui::RichText::new("Metric").strong());
-                        ui.label(egui::RichText::new("Unit").strong());
-                        ui.label(egui::RichText::new("2022").strong());
-                        ui.label(egui::RichText::new("2023").strong());
-                        ui.label(egui::RichText::new("2024").strong());
-                        ui.label(egui::RichText::new("2025").strong());
-                        ui.label(egui::RichText::new("4-Year Sum").strong());
-                        ui.end_row();
-
-                        let a = &res.annual;
-                        render_metric_row(
-                            ui,
-                            "Savings (vPPA)",
-                            "USD",
-                            [
-                                fmt_usd(a[0].vppa_savings_usd),
-                                fmt_usd(a[1].vppa_savings_usd),
-                                fmt_usd(a[2].vppa_savings_usd),
-                                fmt_usd(a[3].vppa_savings_usd),
-                                fmt_usd(s.vppa_savings_usd),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Savings (RTS / Direct Wire)",
-                            "USD",
-                            [
-                                fmt_usd(a[0].rts_savings_usd),
-                                fmt_usd(a[1].rts_savings_usd),
-                                fmt_usd(a[2].rts_savings_usd),
-                                fmt_usd(a[3].rts_savings_usd),
-                                fmt_usd(s.rts_savings_usd),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Total Savings",
-                            "USD",
-                            [
-                                fmt_usd(a[0].total_savings_usd),
-                                fmt_usd(a[1].total_savings_usd),
-                                fmt_usd(a[2].total_savings_usd),
-                                fmt_usd(a[3].total_savings_usd),
-                                fmt_usd(s.total_savings_usd),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Fulfillment (RE %)",
-                            "%",
-                            [
-                                format!("{:.1}%", a[0].total_fulfillment_pct * 100.0),
-                                format!("{:.1}%", a[1].total_fulfillment_pct * 100.0),
-                                format!("{:.1}%", a[2].total_fulfillment_pct * 100.0),
-                                format!("{:.1}%", a[3].total_fulfillment_pct * 100.0),
-                                format!("{:.1}%", s.total_fulfillment_pct * 100.0),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Consumption Matching",
-                            "%",
-                            [
-                                format!("{:.1}%", a[0].matching_pct * 100.0),
-                                format!("{:.1}%", a[1].matching_pct * 100.0),
-                                format!("{:.1}%", a[2].matching_pct * 100.0),
-                                format!("{:.1}%", a[3].matching_pct * 100.0),
-                                format!("{:.1}%", s.matching_pct * 100.0),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Cost per vPPA REC",
-                            "USD/REC",
-                            [
-                                fmt_opt_usd_rec(a[0].cost_per_vppa_rec_usd),
-                                fmt_opt_usd_rec(a[1].cost_per_vppa_rec_usd),
-                                fmt_opt_usd_rec(a[2].cost_per_vppa_rec_usd),
-                                fmt_opt_usd_rec(a[3].cost_per_vppa_rec_usd),
-                                fmt_opt_usd_rec(s.cost_per_vppa_rec_usd),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Cost per Total REC",
-                            "USD/REC",
-                            [
-                                fmt_opt_usd_rec(a[0].cost_per_total_rec_usd),
-                                fmt_opt_usd_rec(a[1].cost_per_total_rec_usd),
-                                fmt_opt_usd_rec(a[2].cost_per_total_rec_usd),
-                                fmt_opt_usd_rec(a[3].cost_per_total_rec_usd),
-                                fmt_opt_usd_rec(s.cost_per_total_rec_usd),
-                            ],
-                        );
-                        render_metric_row(
-                            ui,
-                            "Change in Electricity Cost",
-                            "%",
-                            [
-                                fmt_opt_pct(a[0].change_in_total_electricity_cost_pct),
-                                fmt_opt_pct(a[1].change_in_total_electricity_cost_pct),
-                                fmt_opt_pct(a[2].change_in_total_electricity_cost_pct),
-                                fmt_opt_pct(a[3].change_in_total_electricity_cost_pct),
-                                fmt_opt_pct(s.change_in_total_electricity_cost_pct),
-                            ],
-                        );
+                TableBuilder::new(ui)
+                    .id_salt("annual_detail_hairline_table")
+                    .striped(false)
+                    .vscroll(false)
+                    .sense(Sense::hover())
+                    .column(Column::initial(220.0).at_least(180.0))
+                    .column(Column::exact(84.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(126.0))
+                    .header(30.0, |mut header| {
+                        table_header_cell(&mut header, "Metric", false);
+                        table_header_cell(&mut header, "Unit", false);
+                        table_header_cell(&mut header, "2022", true);
+                        table_header_cell(&mut header, "2023", true);
+                        table_header_cell(&mut header, "2024", true);
+                        table_header_cell(&mut header, "2025", true);
+                        table_header_cell(&mut header, "4-Year Sum", true);
+                    })
+                    .body(|mut body| {
+                        for (metric, unit, vals) in &metric_rows {
+                            let is_highlight = *metric == "Total Savings";
+                            body.row(32.0, |mut row| {
+                                table_text_cell(&mut row, metric, is_highlight, p.text_primary);
+                                table_text_cell(&mut row, unit, false, p.text_muted);
+                                for (col_i, v) in vals.iter().enumerate() {
+                                    let color = if col_i == 4 && is_highlight {
+                                        p.primary
+                                    } else {
+                                        p.text_primary
+                                    };
+                                    table_mono_cell(&mut row, v, color);
+                                }
+                            });
+                        }
                     });
             });
+    });
+}
 
-        ui.add_space(14.0);
+fn render_donut_bento_card(
+    ui: &mut egui::Ui,
+    app: &mut EnergySimApp,
+    s: &sim_core::models::FourYearSummary,
+) {
+    let p = palette(ui);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_height(312.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Energy & REC Mix")
+                    .font(semibold_font(15.5))
+                    .color(p.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                segmented_pills(
+                    ui,
+                    &mut app.results_donut_mode,
+                    &[
+                        (DonutMode::LoadMix, "Load Mix"),
+                        (DonutMode::RecMix, "REC Mix"),
+                    ],
+                );
+            });
+        });
 
-        // Bar chart of Annual Savings (2022-2025)
-        let vppa_bars: Vec<Bar> = res
-            .annual
+        ui.add_space(12.0);
+        match app.results_donut_mode {
+            DonutMode::LoadMix => {
+                let dw_mwh = (s.gross_consumption_kwh - s.net_consumption_kwh).max(0.0) / 1000.0;
+                let vppa_mwh = s.matched_kwh.min(s.net_consumption_kwh).max(0.0) / 1000.0;
+                let grid_mwh = (s.net_consumption_kwh - s.matched_kwh).max(0.0) / 1000.0;
+                let gross_mwh = s.gross_consumption_kwh.max(0.0) / 1000.0;
+
+                let segments = [
+                    DonutSegment {
+                        label: "RTS / Direct Wire",
+                        value: dw_mwh,
+                        formatted_value: format!("{} MWh", format_grouped_f64(dw_mwh, 0)),
+                        color: p.primary,
+                    },
+                    DonutSegment {
+                        label: "vPPA Matched",
+                        value: vppa_mwh,
+                        formatted_value: format!("{} MWh", format_grouped_f64(vppa_mwh, 0)),
+                        color: p.accent_blue,
+                    },
+                    DonutSegment {
+                        label: "Residual Grid",
+                        value: grid_mwh,
+                        formatted_value: format!("{} MWh", format_grouped_f64(grid_mwh, 0)),
+                        color: p.border_strong,
+                    },
+                ];
+                render_donut_with_legend(
+                    ui,
+                    "Gross Load",
+                    &format!("{} MWh", format_grouped_f64(gross_mwh, 0)),
+                    &segments,
+                );
+            }
+            DonutMode::RecMix => {
+                let dw_recs = s.dw_recs.max(0.0);
+                let matched_recs = (s.matched_kwh / 1000.0).min(s.vppa_recs).max(0.0);
+                let surplus_recs = (s.vppa_recs - matched_recs).max(0.0);
+
+                let segments = [
+                    DonutSegment {
+                        label: "RTS / Direct Wire RECs",
+                        value: dw_recs,
+                        formatted_value: format_grouped_f64(dw_recs, 0),
+                        color: p.primary,
+                    },
+                    DonutSegment {
+                        label: "vPPA Matched RECs",
+                        value: matched_recs,
+                        formatted_value: format_grouped_f64(matched_recs, 0),
+                        color: p.accent_blue,
+                    },
+                    DonutSegment {
+                        label: "vPPA Surplus RECs",
+                        value: surplus_recs,
+                        formatted_value: format_grouped_f64(surplus_recs, 0),
+                        color: p.accent_amber,
+                    },
+                ];
+                render_donut_with_legend(
+                    ui,
+                    "Total RECs",
+                    &format_grouped_f64(s.total_recs, 0),
+                    &segments,
+                );
+            }
+        }
+    });
+}
+
+fn render_savings_chart_bento_card(
+    ui: &mut egui::Ui,
+    s: &sim_core::models::FourYearSummary,
+    annual_savings: &[(f64, f64); 4],
+    chart_h: f32,
+) {
+    let p = palette(ui);
+    card_frame(p).show(ui, |ui| {
+        ui.set_min_height(312.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Annual Savings (2022–2025)")
+                    .font(semibold_font(15.5))
+                    .color(p.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                badge(
+                    ui,
+                    &format!("Matching: {:.1}%", s.matching_pct * 100.0),
+                    p.primary_soft,
+                    p.primary,
+                );
+            });
+        });
+        ui.add_space(10.0);
+
+        let vppa_bars: Vec<Bar> = annual_savings
             .iter()
             .enumerate()
-            .map(|(i, a)| Bar::new(i as f64 - 0.16, a.vppa_savings_usd).width(0.3).name("vPPA Savings"))
+            .map(|(i, (vppa, _))| Bar::new(i as f64 - 0.16, *vppa).width(0.3).name("vPPA Savings"))
             .collect();
-        let total_bars: Vec<Bar> = res
-            .annual
+        let total_bars: Vec<Bar> = annual_savings
             .iter()
             .enumerate()
-            .map(|(i, a)| Bar::new(i as f64 + 0.16, a.total_savings_usd).width(0.3).name("Total Savings"))
+            .map(|(i, (_, total))| Bar::new(i as f64 + 0.16, *total).width(0.3).name("Total Savings"))
             .collect();
 
         Plot::new("annual_savings_chart")
-            .height(220.0)
+            .height(chart_h)
+            .allow_scroll(false)
+            .include_y(0.0)
             .legend(Legend::default())
-            .x_axis_label("VWEM Year (0=2022, 1=2023, 2=2024, 3=2025)")
+            .x_grid_spacer(year_grid_spacer)
+            .x_axis_formatter(|mark, _| format_year_tick(mark.value))
+            .y_axis_formatter(|mark, _| format_compact_usd(mark.value))
+            .label_formatter(|name, val| {
+                let yr = format_year_tick(val.x.round());
+                if yr.is_empty() {
+                    format!("{name}\n{}", format_usd_grouped(val.y))
+                } else {
+                    format!("{name} ({yr})\n{}", format_usd_grouped(val.y))
+                }
+            })
+            .x_axis_label("VWEM Year (2022–2025)")
             .y_axis_label("Annual Savings (USD)")
             .show(ui, |plot_ui| {
-                plot_ui.bar_chart(BarChart::new(vppa_bars).name("vPPA Savings").color(ACCENT_BLUE));
-                plot_ui.bar_chart(BarChart::new(total_bars).name("Total Savings").color(PRIMARY));
+                plot_ui.bar_chart(
+                    BarChart::new(vppa_bars)
+                        .name("vPPA Savings")
+                        .color(p.accent_blue),
+                );
+                plot_ui.bar_chart(
+                    BarChart::new(total_bars)
+                        .name("Total Savings")
+                        .color(p.primary),
+                );
             });
     });
-
-    let _ = Color32::WHITE;
 }
 
-fn render_metric_row(ui: &mut egui::Ui, metric: &str, unit: &str, vals: [String; 5]) {
-    ui.label(egui::RichText::new(metric).strong());
-    ui.label(egui::RichText::new(unit).color(TEXT_MUTED));
-    for v in vals {
-        ui.label(v);
-    }
-    ui.end_row();
-}
-
-fn fmt_usd(v: f64) -> String {
-    format!("${v:.0}")
+fn build_annual_metric_rows(
+    res: &sim_core::models::OfferSimulationResult,
+) -> [(&'static str, &'static str, [String; 5]); 8] {
+    let a = &res.annual;
+    let s = &res.summary;
+    [
+        (
+            "Savings (vPPA)",
+            "USD",
+            [
+                format_usd_grouped(a[0].vppa_savings_usd),
+                format_usd_grouped(a[1].vppa_savings_usd),
+                format_usd_grouped(a[2].vppa_savings_usd),
+                format_usd_grouped(a[3].vppa_savings_usd),
+                format_usd_grouped(s.vppa_savings_usd),
+            ],
+        ),
+        (
+            "Savings (RTS / Direct Wire)",
+            "USD",
+            [
+                format_usd_grouped(a[0].rts_savings_usd),
+                format_usd_grouped(a[1].rts_savings_usd),
+                format_usd_grouped(a[2].rts_savings_usd),
+                format_usd_grouped(a[3].rts_savings_usd),
+                format_usd_grouped(s.rts_savings_usd),
+            ],
+        ),
+        (
+            "Total Savings",
+            "USD",
+            [
+                format_usd_grouped(a[0].total_savings_usd),
+                format_usd_grouped(a[1].total_savings_usd),
+                format_usd_grouped(a[2].total_savings_usd),
+                format_usd_grouped(a[3].total_savings_usd),
+                format_usd_grouped(s.total_savings_usd),
+            ],
+        ),
+        (
+            "Fulfillment (RE %)",
+            "%",
+            [
+                format!("{:.1}%", a[0].total_fulfillment_pct * 100.0),
+                format!("{:.1}%", a[1].total_fulfillment_pct * 100.0),
+                format!("{:.1}%", a[2].total_fulfillment_pct * 100.0),
+                format!("{:.1}%", a[3].total_fulfillment_pct * 100.0),
+                format!("{:.1}%", s.total_fulfillment_pct * 100.0),
+            ],
+        ),
+        (
+            "Consumption Matching",
+            "%",
+            [
+                format!("{:.1}%", a[0].matching_pct * 100.0),
+                format!("{:.1}%", a[1].matching_pct * 100.0),
+                format!("{:.1}%", a[2].matching_pct * 100.0),
+                format!("{:.1}%", a[3].matching_pct * 100.0),
+                format!("{:.1}%", s.matching_pct * 100.0),
+            ],
+        ),
+        (
+            "Cost per vPPA REC",
+            "USD/REC",
+            [
+                fmt_opt_usd_rec(a[0].cost_per_vppa_rec_usd),
+                fmt_opt_usd_rec(a[1].cost_per_vppa_rec_usd),
+                fmt_opt_usd_rec(a[2].cost_per_vppa_rec_usd),
+                fmt_opt_usd_rec(a[3].cost_per_vppa_rec_usd),
+                fmt_opt_usd_rec(s.cost_per_vppa_rec_usd),
+            ],
+        ),
+        (
+            "Cost per Total REC",
+            "USD/REC",
+            [
+                fmt_opt_usd_rec(a[0].cost_per_total_rec_usd),
+                fmt_opt_usd_rec(a[1].cost_per_total_rec_usd),
+                fmt_opt_usd_rec(a[2].cost_per_total_rec_usd),
+                fmt_opt_usd_rec(a[3].cost_per_total_rec_usd),
+                fmt_opt_usd_rec(s.cost_per_total_rec_usd),
+            ],
+        ),
+        (
+            "Change in Electricity Cost",
+            "%",
+            [
+                fmt_opt_pct(a[0].change_in_total_electricity_cost_pct),
+                fmt_opt_pct(a[1].change_in_total_electricity_cost_pct),
+                fmt_opt_pct(a[2].change_in_total_electricity_cost_pct),
+                fmt_opt_pct(a[3].change_in_total_electricity_cost_pct),
+                fmt_opt_pct(s.change_in_total_electricity_cost_pct),
+            ],
+        ),
+    ]
 }
 
 fn fmt_opt_usd_rec(v: Option<f64>) -> String {
     match v {
-        Some(x) => format!("${x:.2}"),
+        Some(x) => format!("${}", format_grouped_f64(x, 2)),
         None => "-".to_string(),
     }
 }

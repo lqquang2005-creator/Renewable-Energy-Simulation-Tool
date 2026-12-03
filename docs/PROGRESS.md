@@ -12,6 +12,10 @@
 - [x] Apply migrations to Supabase Cloud project & implement `crates/sim-sync` (Auth, PostgREST, Storage, Linux cache + native/Wasm checks)
 - [x] Integrate `sim-sync` into `sim-web` (`egui`/`eframe` Linux App + Web Wasm) with login, project/site/dataset browser, and offer/run sync
 - [x] Prepare Web release & CI/CD deployment (`Trunk.toml`, `vercel.json`, `.github/workflows/deploy-vercel.yml`, `.gitignore` CSV exceptions, verified `trunk build --release`)
+- [x] Modernize `sim-web` Shell & Theme (`crates/sim-web`: Light/Dark/System theme tokens, embedded Inter + JetBrains Mono + Phosphor icons, collapsible left sidebar + context header, `<900px` responsive layout, hairline `TableBuilder` tables, toggle switches & unit-labeled numeric inputs)
+- [x] UI Phase 2 — Deep View Redesign (`crates/sim-web`: Split-Pane + drag-and-drop upload in `import_view`, Master-Detail Offer Workbench in `offers_view`, Bento 50/50 + `Load Mix`/`REC Mix` Donut chart in `results_view`, Offer pills + status segmented filter + pagination in `audit_view`)
+- [x] UI Phase 3 — UX & Wasm Optimization (`crates/sim-web` & `Cargo.toml`: `00:30–24:00` & `2022–2025` plot axis formatters/tooltips + `.allow_scroll(false)`, global keyboard shortcuts `1–5`/`Ctrl+B`/`Ctrl+Enter`/`?` + Shortcuts modal, skeleton loaders, Dataset status filter & Audit slot filter, `[profile.release]` Wasm size optimization)
+- [x] Fixed `handle_keyboard_shortcuts` Frame-1 `ContextImpl` `RwLock` deadlock in `crates/sim-web/src/views/shell.rs`, added headless `egui::Context::run` smoke tests across all tabs, and verified native Wayland launch + Wasm release build
 - [ ] Push repository to GitHub, configure GitHub Secrets (`SUPABASE_*`, `VERCEL_*`), and trigger first automated Vercel production deploy
 
 ## MVP Checklist (from Spec Section 14)

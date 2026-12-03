@@ -5,3 +5,8 @@ members = [
     "crates/sim-sync",
     "crates/sim-web",
 ]
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1

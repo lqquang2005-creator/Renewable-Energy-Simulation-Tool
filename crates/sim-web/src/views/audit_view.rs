@@ -1,22 +1,36 @@
+use egui::{Align, Layout, Sense};
+use egui_extras::{Column, TableBuilder};
+use egui_phosphor::regular;
 use sim_core::models::IntervalStatus;
 
-use crate::state::{build_interval_trace_csv, download_csv, AppTab, EnergySimApp};
-use crate::theme::{card_frame, primary_button, TEXT_MUTED, TEXT_PRIMARY};
+use crate::components::{
+    badge, card_frame, empty_state_card, format_grouped_f64, format_grouped_usize,
+    ghost_icon_button, primary_button, secondary_button, segmented_pills, subtle_card_frame,
+    table_cell, table_header_cell, table_mono_cell,
+};
+use crate::state::{AppTab, AuditStatusFilter, EnergySimApp};
+use crate::theme::{mono_font, palette, semibold_font};
+use crate::views::shell::is_narrow_viewport;
 
 pub fn render_audit_view(ui: &mut egui::Ui, app: &mut EnergySimApp) {
+    let p = palette(ui);
+    let narrow = is_narrow_viewport(ui.ctx());
+
     if app.results.is_empty() {
-        card_frame().show(ui, |ui| {
+        card_frame(p).show(ui, |ui| {
             ui.label(
                 egui::RichText::new("Analyst Audit & Calculation Trace")
-                    .size(16.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
+                    .font(semibold_font(16.0))
+                    .color(p.text_primary),
             );
+            ui.add_space(4.0);
             ui.label(
-                egui::RichText::new("Run a simulation first to inspect run metadata, formulas, and interval-level trace.")
-                    .color(TEXT_MUTED),
+                egui::RichText::new(
+                    "Run a simulation first to inspect run metadata, formulas, and interval-level trace.",
+                )
+                .color(p.text_muted),
             );
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             if primary_button(ui, "Go to Offers & Params").clicked() {
                 app.active_tab = AppTab::OffersParams;
             }
@@ -24,93 +38,138 @@ pub fn render_audit_view(ui: &mut egui::Ui, app: &mut EnergySimApp) {
         return;
     }
 
-    let offer_idx = app.selected_result_idx.min(app.results.len() - 1);
-    let res = &app.results[offer_idx];
-    let year_idx = app.audit_year_idx.min(3);
-    let annual = &res.annual[year_idx];
+    if app.selected_result_idx >= app.results.len() {
+        app.selected_result_idx = app.results.len() - 1;
+    }
 
     // 1. Run Metadata & Formula Definitions
-    card_frame().show(ui, |ui| {
-        ui.label(
-            egui::RichText::new("Run Metadata & Confirmed Formulas (Analyst View)")
-                .size(16.0)
-                .strong()
-                .color(TEXT_PRIMARY),
-        );
-        ui.add_space(8.0);
-        ui.columns(2, |cols| {
-            cols[0].label(format!(
-                "Uploaded File: {}",
-                app.uploaded_filename.as_deref().unwrap_or("-")
-            ));
-            cols[0].label(format!(
-                "Exchange Rate: {:.0} VND/USD",
-                app.sim_params.exchange_rate_vnd_per_usd
-            ));
-            cols[0].label(format!(
-                "DPPA Charge: {:.2} US cents/kWh",
-                app.sim_params.dppa_charge_cents
-            ));
-            cols[0].label(format!(
-                "Inflators: Cons={:.2}, Retail={:.2}, Wind={:.2}",
-                app.sim_params.consumption_inflator,
-                app.sim_params.retail_price_inflator,
-                app.sim_params.wind_location_inflator
-            ));
-
-            cols[1].label(
-                egui::RichText::new("Key Formulas:")
-                    .strong()
-                    .color(TEXT_PRIMARY),
+    card_frame(p).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("Run Metadata & Confirmed Formulas (Analyst View)")
+                    .font(semibold_font(16.0))
+                    .color(p.text_primary),
             );
-            cols[1].label("• net_kwh = max(0, gross_kwh - dw_kwh)");
-            cols[1].label("• cfd_cents = strike_cents - vwem_cents");
-            cols[1].label("• Cost/REC (4-Yr) = -sum(savings) / sum(RECs)");
-            cols[1].label("• Cost Change % = -sum(total_savings) / sum(gross_retail_cost)");
+            if app.results.len() > 1 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let mut chosen = app.selected_result_idx;
+                    let items: Vec<(usize, &str)> = app
+                        .results
+                        .iter()
+                        .enumerate()
+                        .map(|(i, r)| (i, r.offer_name.as_str()))
+                        .collect();
+                    if segmented_pills(ui, &mut chosen, &items) {
+                        app.selected_result_idx = chosen;
+                        app.audit_page = 0;
+                    }
+                });
+            }
         });
+        ui.add_space(10.0);
+
+        if narrow {
+            render_metadata_block(ui, app);
+            ui.add_space(10.0);
+            render_formula_block(ui);
+        } else {
+            ui.columns(2, |cols| {
+                render_metadata_block(&mut cols[0], app);
+                render_formula_block(&mut cols[1]);
+            });
+        }
     });
 
     ui.add_space(14.0);
 
     // 2. Interval-Level Trace Table
-    card_frame().show(ui, |ui| {
+    let offer_idx = app.selected_result_idx.min(app.results.len() - 1);
+    let year_idx = app.audit_year_idx.min(3);
+    let res = &app.results[offer_idx];
+    let annual = &res.annual[year_idx];
+
+    let mut trigger_export = false;
+    card_frame(p).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(format!(
                     "Interval-Level Calculation Trace — {} ({})",
                     res.offer_name, annual.year
                 ))
-                .size(15.0)
-                .strong()
-                .color(TEXT_PRIMARY),
+                .font(semibold_font(15.5))
+                .color(p.text_primary),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, "Download Full Interval CSV").clicked() {
-                    let csv = build_interval_trace_csv(res, year_idx);
-                    download_csv(
-                        &format!("audit_trace_{}_{}.csv", res.offer_id, annual.year),
-                        &csv,
-                    );
-                }
-                ui.checkbox(&mut app.audit_filter_surplus_only, "Surplus only");
-                for (yi, yr) in [2022, 2023, 2024, 2025].iter().enumerate() {
-                    if ui
-                        .selectable_label(app.audit_year_idx == yi, format!("{yr}"))
-                        .clicked()
-                    {
-                        app.audit_year_idx = yi;
-                        app.audit_page = 0;
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(
+                    ui,
+                    &format!("{} Download Full CSV", regular::DOWNLOAD_SIMPLE),
+                )
+                .clicked()
+                {
+                    trigger_export = true;
                 }
             });
         });
 
         ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let mut yr_sel = app.audit_year_idx;
+            if segmented_pills(
+                ui,
+                &mut yr_sel,
+                &[(0, "2022"), (1, "2023"), (2, "2024"), (3, "2025")],
+            ) {
+                app.audit_year_idx = yr_sel;
+                app.audit_page = 0;
+            }
+            ui.add_space(6.0);
+            let mut status_sel = app.audit_status_filter;
+            if segmented_pills(
+                ui,
+                &mut status_sel,
+                &[
+                    (AuditStatusFilter::All, "All"),
+                    (AuditStatusFilter::Surplus, "Surplus"),
+                    (AuditStatusFilter::Deficit, "Deficit"),
+                ],
+            ) {
+                app.audit_status_filter = status_sel;
+                app.audit_page = 0;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut app.audit_slot_filter)
+                        .hint_text("Slot 0..47")
+                        .desired_width(76.0),
+                )
+                .changed()
+            {
+                app.audit_page = 0;
+            }
+            if !app.audit_slot_filter.is_empty()
+                && ghost_icon_button(ui, regular::X, "Clear slot filter").clicked()
+            {
+                app.audit_slot_filter.clear();
+                app.audit_page = 0;
+            }
+        });
 
+        ui.add_space(10.0);
+
+        let slot_filter = app.audit_slot_filter.trim().parse::<usize>().ok();
         let filtered: Vec<_> = annual
             .intervals
             .iter()
-            .filter(|r| !app.audit_filter_surplus_only || r.status == IntervalStatus::Surplus)
+            .filter(|r| {
+                let status_ok = match app.audit_status_filter {
+                    AuditStatusFilter::All => true,
+                    AuditStatusFilter::Surplus => r.status == IntervalStatus::Surplus,
+                    AuditStatusFilter::Deficit => r.status == IntervalStatus::Deficit,
+                };
+                let slot_ok = slot_filter.map(|s| r.slot_idx == s).unwrap_or(true);
+                status_ok && slot_ok
+            })
             .collect();
 
         let page_size = 50;
@@ -121,65 +180,191 @@ pub fn render_audit_view(ui: &mut egui::Ui, app: &mut EnergySimApp) {
         let start = app.audit_page * page_size;
         let end = (start + page_size).min(filtered.len());
 
-        ui.horizontal(|ui| {
-            if ui.button("<- Prev").clicked() && app.audit_page > 0 {
-                app.audit_page -= 1;
-            }
-            ui.label(format!(
-                "Page {} / {} ({} intervals)",
-                app.audit_page + 1,
-                total_pages,
-                filtered.len()
-            ));
-            if ui.button("Next ->").clicked() && app.audit_page + 1 < total_pages {
-                app.audit_page += 1;
-            }
-        });
+        if filtered.is_empty() {
+            empty_state_card(
+                ui,
+                regular::FUNNEL,
+                "No matching intervals",
+                "Adjust the status pill or slot (0–47) filter to inspect calculation records.",
+            );
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("audit_intervals_scroll")
+                .show(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt("audit_hairline_table")
+                        .striped(false)
+                        .max_scroll_height(460.0)
+                        .sense(Sense::hover())
+                        .column(Column::exact(64.0))
+                        .column(Column::exact(52.0))
+                        .column(Column::exact(92.0))
+                        .column(Column::exact(84.0))
+                        .column(Column::exact(88.0))
+                        .column(Column::exact(96.0))
+                        .column(Column::exact(96.0))
+                        .column(Column::exact(74.0))
+                        .column(Column::exact(74.0))
+                        .column(Column::exact(74.0))
+                        .column(Column::exact(74.0))
+                        .column(Column::exact(84.0))
+                        .column(Column::exact(100.0))
+                        .header(30.0, |mut header| {
+                            table_header_cell(&mut header, "Idx", true);
+                            table_header_cell(&mut header, "Slot", true);
+                            table_header_cell(&mut header, "Gross kWh", true);
+                            table_header_cell(&mut header, "DW kWh", true);
+                            table_header_cell(&mut header, "Net kWh", true);
+                            table_header_cell(&mut header, "vPPA kWh", true);
+                            table_header_cell(&mut header, "Status", false);
+                            table_header_cell(&mut header, "VWEM c", true);
+                            table_header_cell(&mut header, "Strike c", true);
+                            table_header_cell(&mut header, "CfD c", true);
+                            table_header_cell(&mut header, "Retail c", true);
+                            table_header_cell(&mut header, "DPPA $", true);
+                            table_header_cell(&mut header, "vPPA Sav $", true);
+                        })
+                        .body(|mut body| {
+                            for r in &filtered[start..end] {
+                                body.row(30.0, |mut row| {
+                                    table_mono_cell(&mut row, &format!("{}", r.interval_idx), p.text_muted);
+                                    table_mono_cell(&mut row, &format!("{}", r.slot_idx), p.text_muted);
+                                    table_mono_cell(&mut row, &format_grouped_f64(r.gross_kwh, 1), p.text_primary);
+                                    table_mono_cell(&mut row, &format_grouped_f64(r.dw_kwh, 1), p.text_primary);
+                                    table_mono_cell(&mut row, &format_grouped_f64(r.net_kwh, 1), p.text_primary);
+                                    table_mono_cell(&mut row, &format_grouped_f64(r.vppa_kwh, 1), p.text_primary);
 
-        ui.add_space(6.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("audit_intervals_scroll")
-            .show(ui, |ui| {
-                egui::Grid::new("audit_intervals_grid")
-                    .striped(true)
-                    .spacing([14.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in [
-                            "Idx",
-                            "Slot",
-                            "Gross kWh",
-                            "DW kWh",
-                            "Net kWh",
-                            "vPPA kWh",
-                            "Status",
-                            "VWEM c",
-                            "Strike c",
-                            "CfD c",
-                            "Retail c",
-                            "DPPA $",
-                            "vPPA Sav $",
-                        ] {
-                            ui.label(egui::RichText::new(h).strong().size(12.0));
-                        }
-                        ui.end_row();
+                                    table_cell(&mut row, false, |ui| {
+                                        let (txt, bg, fg) = match r.status {
+                                            IntervalStatus::Surplus => ("Surplus", p.success_bg, p.success_fg),
+                                            IntervalStatus::Deficit => ("Deficit", p.warning_bg, p.warning_fg),
+                                            IntervalStatus::Adequate => ("Adequate", p.primary_soft, p.primary),
+                                        };
+                                        badge(ui, txt, bg, fg);
+                                    });
 
-                        for r in &filtered[start..end] {
-                            ui.label(format!("{}", r.interval_idx));
-                            ui.label(format!("{}", r.slot_idx));
-                            ui.label(format!("{:.1}", r.gross_kwh));
-                            ui.label(format!("{:.1}", r.dw_kwh));
-                            ui.label(format!("{:.1}", r.net_kwh));
-                            ui.label(format!("{:.1}", r.vppa_kwh));
-                            ui.label(format!("{:?}", r.status));
-                            ui.label(format!("{:.2}", r.vwem_cents));
-                            ui.label(format!("{:.2}", r.strike_cents));
-                            ui.label(format!("{:.2}", r.cfd_cents));
-                            ui.label(format!("{:.2}", r.retail_cents));
-                            ui.label(format!("{:.2}", r.cost_dppa_usd));
-                            ui.label(format!("{:.2}", r.vppa_savings_usd));
-                            ui.end_row();
-                        }
-                    });
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.vwem_cents), p.text_primary);
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.strike_cents), p.text_primary);
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.cfd_cents), p.text_primary);
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.retail_cents), p.text_primary);
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.cost_dppa_usd), p.text_primary);
+                                    let sav_color = if r.vppa_savings_usd >= 0.0 {
+                                        p.success_fg
+                                    } else {
+                                        p.error_fg
+                                    };
+                                    table_mono_cell(&mut row, &format!("{:.2}", r.vppa_savings_usd), sav_color);
+                                });
+                            }
+                        });
+                });
+        }
+
+        ui.add_space(10.0);
+        // Clean bottom pagination bar matching collection_page.png
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(app.audit_page > 0, |ui| {
+                if secondary_button(ui, "First").clicked() {
+                    app.audit_page = 0;
+                }
+                if secondary_button(ui, &format!("{} Prev", regular::CARET_LEFT)).clicked() {
+                    app.audit_page -= 1;
+                }
             });
+            ui.label(
+                egui::RichText::new(format!(
+                    "Page {} of {}   •   {} intervals",
+                    app.audit_page + 1,
+                    total_pages,
+                    format_grouped_usize(filtered.len())
+                ))
+                .font(mono_font(12.5))
+                .color(p.text_muted),
+            );
+            ui.add_enabled_ui(app.audit_page + 1 < total_pages, |ui| {
+                if secondary_button(ui, &format!("Next {}", regular::CARET_RIGHT)).clicked() {
+                    app.audit_page += 1;
+                }
+                if secondary_button(ui, "Last").clicked() {
+                    app.audit_page = total_pages - 1;
+                }
+            });
+        });
+    });
+
+    if trigger_export {
+        app.export_active_audit_csv();
+    }
+}
+
+fn render_metadata_block(ui: &mut egui::Ui, app: &EnergySimApp) {
+    let p = palette(ui);
+    subtle_card_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            egui::RichText::new("Run Parameters")
+                .font(semibold_font(13.5))
+                .color(p.text_primary),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Uploaded File: {}",
+                app.uploaded_filename.as_deref().unwrap_or("-")
+            ))
+            .size(13.0)
+            .color(p.text_primary),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "Exchange Rate: {} VND/USD",
+                format_grouped_f64(app.sim_params.exchange_rate_vnd_per_usd, 0)
+            ))
+            .font(mono_font(12.5))
+            .color(p.text_muted),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "DPPA Charge: {:.2} US cents/kWh",
+                app.sim_params.dppa_charge_cents
+            ))
+            .font(mono_font(12.5))
+            .color(p.text_muted),
+        );
+        ui.label(
+            egui::RichText::new(format!(
+                "Inflators: Cons={:.2}x  Retail={:.2}x  Wind={:.2}x",
+                app.sim_params.consumption_inflator,
+                app.sim_params.retail_price_inflator,
+                app.sim_params.wind_location_inflator
+            ))
+            .font(mono_font(12.5))
+            .color(p.text_muted),
+        );
+    });
+}
+
+fn render_formula_block(ui: &mut egui::Ui) {
+    let p = palette(ui);
+    subtle_card_frame(p).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            egui::RichText::new("Confirmed Formulas")
+                .font(semibold_font(13.5))
+                .color(p.text_primary),
+        );
+        ui.add_space(6.0);
+        for line in [
+            "net_kwh = max(0, gross_kwh - dw_kwh)",
+            "cfd_cents = strike_cents - vwem_cents",
+            "Cost/REC (4-Yr) = -sum(savings) / sum(RECs)",
+            "Cost Change % = -sum(total_savings) / sum(gross_retail_cost)",
+        ] {
+            ui.label(
+                egui::RichText::new(line)
+                    .font(mono_font(12.0))
+                    .color(p.text_muted),
+            );
+        }
     });
 }

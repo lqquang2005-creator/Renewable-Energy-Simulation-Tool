@@ -6,13 +6,30 @@
   <title>Energy Sim — Renewable Offer &amp; VWEM Simulator</title>
   <link data-trunk rel="rust" data-wasm-opt="z" />
   <style>
+    :root {
+      color-scheme: light dark;
+      --splash-bg: #ffffff;
+      --splash-fg: #171717;
+      --splash-muted: #52525b;
+      --splash-ring: #e4e4e7;
+      --splash-accent: #0f766e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --splash-bg: #000000;
+        --splash-fg: #ededed;
+        --splash-muted: #a1a1aa;
+        --splash-ring: #27272a;
+        --splash-accent: #2dd4bf;
+      }
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background-color: #f8fafc;
+      background-color: var(--splash-bg);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
     }
     canvas {
@@ -27,16 +44,16 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      background: #f8fafc;
-      color: #0f172a;
+      background: var(--splash-bg);
+      color: var(--splash-fg);
       gap: 12px;
       z-index: 9999;
     }
     .spinner {
       width: 36px;
       height: 36px;
-      border: 3px solid #e2e8f0;
-      border-top-color: #0f766e;
+      border: 3px solid var(--splash-ring);
+      border-top-color: var(--splash-accent);
       border-radius: 50%;
       animation: spin 0.8s linear infinite;
     }
@@ -49,7 +66,7 @@
   <canvas id="the_canvas_id"></canvas>
   <div id="loading">
     <div class="spinner"></div>
-    <div style="font-size: 14px; font-weight: 500; color: #475569;">Loading Energy Sim...</div>
+    <div style="font-size: 14px; font-weight: 500; color: var(--splash-muted);">Loading Energy Sim...</div>
   </div>
   <script>
     const observer = new MutationObserver(() => {

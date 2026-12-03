@@ -18,10 +18,12 @@ use sim_sync::{
 };
 use uuid::Uuid;
 
+use crate::prefs::{load_ui_prefs, save_ui_prefs, UiPreferences};
 use crate::sync_bridge::{
     run_load_customers, run_load_site_bundle, run_load_sites, run_save_offers,
     run_save_simulation_runs, SyncEvent, SyncQueue,
 };
+use crate::theme::{apply_theme_mode, configure_styles, install_fonts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppTab {
@@ -44,6 +46,27 @@ pub enum StrikeModeUi {
     FixedVndPerKwh,
     FixedCentsPerKwh,
     DiscountFromRetailPct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DonutMode {
+    LoadMix,
+    RecMix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditStatusFilter {
+    All,
+    Surplus,
+    Deficit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatasetStatusFilter {
+    All,
+    Active,
+    Draft,
+    Archived,
 }
 
 #[derive(Debug, Clone)]
@@ -241,15 +264,18 @@ pub struct EnergySimApp {
     // Offers & simulation parameters
     pub sim_params: SimulationParams,
     pub offer_drafts: Vec<OfferDraft>,
+    pub selected_offer_idx: usize,
     pub next_offer_idx: usize,
 
     // Results
     pub results: Vec<OfferSimulationResult>,
     pub selected_result_idx: usize,
+    pub results_donut_mode: DonutMode,
     pub sim_error: Option<String>,
     pub audit_year_idx: usize,
     pub audit_page: usize,
-    pub audit_filter_surplus_only: bool,
+    pub audit_status_filter: AuditStatusFilter,
+    pub audit_slot_filter: String,
 
     // Supabase Cloud sync state
     pub sync_client: Option<Arc<SupabaseClient>>,
@@ -288,10 +314,19 @@ pub struct EnergySimApp {
     pub upload_change_reason: String,
     pub upload_supersedes_id: Option<Uuid>,
     pub upload_activate_now: bool,
+    pub dataset_status_filter: DatasetStatusFilter,
+
+    // UI theme & shell preferences
+    pub ui_prefs: UiPreferences,
+    pub show_shortcuts_modal: bool,
 }
 
 impl EnergySimApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        Self::init_with_ctx(&cc.egui_ctx, true)
+    }
+
+    pub(crate) fn init_with_ctx(ctx: &egui::Context, restore_session: bool) -> Self {
         let (datasets, dataset_error) = match StandardDatasets::load_embedded() {
             Ok(ds) => (ds, None),
             Err(e) => (
@@ -323,26 +358,46 @@ impl EnergySimApp {
         let sync_queue: SyncQueue = Arc::new(Mutex::new(Vec::new()));
 
         #[cfg(not(target_arch = "wasm32"))]
-        let mut session = sim_sync::auth::default_session_path()
-            .ok()
-            .and_then(|p| sim_sync::auth::load_session_from_disk(&p).ok().flatten());
+        let mut session = if restore_session {
+            sim_sync::auth::default_session_path()
+                .ok()
+                .and_then(|p| sim_sync::auth::load_session_from_disk(&p).ok().flatten())
+        } else {
+            None
+        };
         #[cfg(target_arch = "wasm32")]
         let mut session: Option<AuthSession> = None;
 
         let mut initial_busy = None;
-        if let (Some(client), Some(sess)) = (&sync_client, &mut session) {
-            // Kick off initial customer fetch using restored Linux session
-            initial_busy = Some("Restoring cloud workspace...".to_string());
-            run_load_customers(
-                client.clone(),
-                sess.clone(),
-                sync_queue.clone(),
-                cc.egui_ctx.clone(),
-            );
+        if restore_session {
+            if let (Some(client), Some(sess)) = (&sync_client, &mut session) {
+                // Kick off initial customer fetch using restored Linux session
+                initial_busy = Some("Restoring cloud workspace...".to_string());
+                run_load_customers(
+                    client.clone(),
+                    sess.clone(),
+                    sync_queue.clone(),
+                    ctx.clone(),
+                );
+            }
         }
 
+        let ui_prefs = if restore_session {
+            load_ui_prefs()
+        } else {
+            UiPreferences::default()
+        };
+        install_fonts(ctx);
+        configure_styles(ctx, ui_prefs.theme_mode);
+
+        let initial_tab = if sync_config_error.is_some() {
+            AppTab::ImportProfile
+        } else {
+            AppTab::ProjectsCloud
+        };
+
         Self {
-            active_tab: AppTab::ProjectsCloud,
+            active_tab: initial_tab,
             datasets,
             dataset_error,
             pending_upload: Arc::new(Mutex::new(None)),
@@ -372,13 +427,16 @@ impl EnergySimApp {
             },
             sim_params: SimulationParams::default(),
             offer_drafts: vec![OfferDraft::default_solar(1)],
+            selected_offer_idx: 0,
             next_offer_idx: 2,
             results: Vec::new(),
             selected_result_idx: 0,
+            results_donut_mode: DonutMode::LoadMix,
             sim_error: None,
             audit_year_idx: 0,
             audit_page: 0,
-            audit_filter_surplus_only: false,
+            audit_status_filter: AuditStatusFilter::All,
+            audit_slot_filter: String::new(),
 
             sync_client,
             sync_config_error,
@@ -413,6 +471,9 @@ impl EnergySimApp {
             upload_change_reason: String::new(),
             upload_supersedes_id: None,
             upload_activate_now: true,
+            dataset_status_filter: DatasetStatusFilter::All,
+            ui_prefs,
+            show_shortcuts_modal: false,
         }
     }
 
@@ -479,7 +540,37 @@ impl EnergySimApp {
         self.sim_params.consumption_inflator = 1.3;
         self.sim_params.retail_price_inflator = 1.05;
         self.offer_drafts = vec![OfferDraft::default_solar(1)];
+        self.selected_offer_idx = 0;
         self.next_offer_idx = 2;
+    }
+
+    /// Reads the first dropped `.csv`/`.xlsx`/`.xls` file (Wasm bytes or native path) and loads it.
+    pub fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        for file in dropped {
+            if let Some(bytes) = &file.bytes {
+                let name = if file.name.is_empty() {
+                    "dropped_file.csv".to_string()
+                } else {
+                    file.name.clone()
+                };
+                self.load_uploaded_bytes(name, bytes);
+                self.active_tab = AppTab::ImportProfile;
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(path) = &file.path {
+                if let Ok(bytes) = std::fs::read(path) {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "dropped_file.csv".to_string());
+                    self.load_uploaded_bytes(name, &bytes);
+                    self.active_tab = AppTab::ImportProfile;
+                    return;
+                }
+            }
+        }
     }
 
     pub fn revalidate_and_recompute_profile(&mut self) {
@@ -570,9 +661,52 @@ impl EnergySimApp {
             && self.dataset_error.is_none()
     }
 
+    pub fn active_customer(&self) -> Option<&Customer> {
+        let id = self.selected_customer_id?;
+        self.customers.iter().find(|c| c.id == id)
+    }
+
     pub fn active_site(&self) -> Option<&Site> {
         let id = self.selected_site_id?;
         self.sites.iter().find(|s| s.id == id)
+    }
+
+    pub fn update_prefs(&mut self, ctx: &egui::Context, f: impl FnOnce(&mut UiPreferences)) {
+        f(&mut self.ui_prefs);
+        apply_theme_mode(ctx, self.ui_prefs.theme_mode);
+        save_ui_prefs(&self.ui_prefs);
+    }
+
+    pub fn export_selected_results_csv(&self) {
+        if self.results.is_empty() {
+            return;
+        }
+        let selected: Vec<&OfferSimulationResult> = self
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| {
+                self.offer_drafts
+                    .get(*i)
+                    .map(|d| d.selected_for_export)
+                    .unwrap_or(true)
+            })
+            .map(|(_, r)| r)
+            .collect();
+        let csv = build_client_export_csv(&selected);
+        download_csv("energy_sim_client_offers.csv", &csv);
+    }
+
+    pub fn export_active_audit_csv(&self) {
+        if self.results.is_empty() {
+            return;
+        }
+        let offer_idx = self.selected_result_idx.min(self.results.len() - 1);
+        let res = &self.results[offer_idx];
+        let year_idx = self.audit_year_idx.min(3);
+        let annual = &res.annual[year_idx];
+        let csv = build_interval_trace_csv(res, year_idx);
+        download_csv(&format!("audit_trace_{}_{}.csv", res.offer_id, annual.year), &csv);
     }
 
     pub fn select_customer(&mut self, customer_id: Uuid, ctx: &egui::Context) {
@@ -630,6 +764,7 @@ impl EnergySimApp {
             .iter()
             .map(OfferDraft::from_offer_record)
             .collect();
+        self.selected_offer_idx = 0;
         self.next_offer_idx = self.offer_drafts.len() + 1;
         self.results.clear();
         self.sync_status = Some((
