@@ -5,8 +5,8 @@ use sim_core::models::IntervalStatus;
 
 use crate::components::{
     badge, card_frame, empty_state_card, format_grouped_f64, format_grouped_usize,
-    ghost_icon_button, primary_button, secondary_button, segmented_pills, subtle_card_frame,
-    table_cell, table_header_cell, table_mono_cell,
+    ghost_icon_button, hairline_table_scope, primary_button, secondary_button, segmented_pills,
+    subtle_card_frame, table_cell, table_header_cell, table_mono_cell,
 };
 use crate::state::{AppTab, AuditStatusFilter, EnergySimApp};
 use crate::theme::{mono_font, palette, semibold_font};
@@ -191,72 +191,74 @@ pub fn render_audit_view(ui: &mut egui::Ui, app: &mut EnergySimApp) {
             egui::ScrollArea::horizontal()
                 .id_salt("audit_intervals_scroll")
                 .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .id_salt("audit_hairline_table")
-                        .striped(false)
-                        .max_scroll_height(460.0)
-                        .sense(Sense::hover())
-                        .column(Column::exact(64.0))
-                        .column(Column::exact(52.0))
-                        .column(Column::exact(92.0))
-                        .column(Column::exact(84.0))
-                        .column(Column::exact(88.0))
-                        .column(Column::exact(96.0))
-                        .column(Column::exact(96.0))
-                        .column(Column::exact(74.0))
-                        .column(Column::exact(74.0))
-                        .column(Column::exact(74.0))
-                        .column(Column::exact(74.0))
-                        .column(Column::exact(84.0))
-                        .column(Column::exact(100.0))
-                        .header(30.0, |mut header| {
-                            table_header_cell(&mut header, "Idx", true);
-                            table_header_cell(&mut header, "Slot", true);
-                            table_header_cell(&mut header, "Gross kWh", true);
-                            table_header_cell(&mut header, "DW kWh", true);
-                            table_header_cell(&mut header, "Net kWh", true);
-                            table_header_cell(&mut header, "vPPA kWh", true);
-                            table_header_cell(&mut header, "Status", false);
-                            table_header_cell(&mut header, "VWEM c", true);
-                            table_header_cell(&mut header, "Strike c", true);
-                            table_header_cell(&mut header, "CfD c", true);
-                            table_header_cell(&mut header, "Retail c", true);
-                            table_header_cell(&mut header, "DPPA $", true);
-                            table_header_cell(&mut header, "vPPA Sav $", true);
-                        })
-                        .body(|mut body| {
-                            for r in &filtered[start..end] {
-                                body.row(30.0, |mut row| {
-                                    table_mono_cell(&mut row, &format!("{}", r.interval_idx), p.text_muted);
-                                    table_mono_cell(&mut row, &format!("{}", r.slot_idx), p.text_muted);
-                                    table_mono_cell(&mut row, &format_grouped_f64(r.gross_kwh, 1), p.text_primary);
-                                    table_mono_cell(&mut row, &format_grouped_f64(r.dw_kwh, 1), p.text_primary);
-                                    table_mono_cell(&mut row, &format_grouped_f64(r.net_kwh, 1), p.text_primary);
-                                    table_mono_cell(&mut row, &format_grouped_f64(r.vppa_kwh, 1), p.text_primary);
+                    hairline_table_scope(ui, |ui| {
+                        TableBuilder::new(ui)
+                            .id_salt("audit_hairline_table")
+                            .striped(false)
+                            .max_scroll_height(460.0)
+                            .sense(Sense::hover())
+                            .column(Column::exact(64.0))
+                            .column(Column::exact(52.0))
+                            .column(Column::exact(92.0))
+                            .column(Column::exact(84.0))
+                            .column(Column::exact(88.0))
+                            .column(Column::exact(96.0))
+                            .column(Column::exact(96.0))
+                            .column(Column::exact(74.0))
+                            .column(Column::exact(74.0))
+                            .column(Column::exact(74.0))
+                            .column(Column::exact(74.0))
+                            .column(Column::exact(84.0))
+                            .column(Column::exact(100.0))
+                            .header(30.0, |mut header| {
+                                table_header_cell(&mut header, "Idx", true);
+                                table_header_cell(&mut header, "Slot", true);
+                                table_header_cell(&mut header, "Gross kWh", true);
+                                table_header_cell(&mut header, "DW kWh", true);
+                                table_header_cell(&mut header, "Net kWh", true);
+                                table_header_cell(&mut header, "vPPA kWh", true);
+                                table_header_cell(&mut header, "Status", false);
+                                table_header_cell(&mut header, "VWEM c", true);
+                                table_header_cell(&mut header, "Strike c", true);
+                                table_header_cell(&mut header, "CfD c", true);
+                                table_header_cell(&mut header, "Retail c", true);
+                                table_header_cell(&mut header, "DPPA $", true);
+                                table_header_cell(&mut header, "vPPA Sav $", true);
+                            })
+                            .body(|mut body| {
+                                for r in &filtered[start..end] {
+                                    body.row(30.0, |mut row| {
+                                        table_mono_cell(&mut row, &format!("{}", r.interval_idx), p.text_muted);
+                                        table_mono_cell(&mut row, &format!("{}", r.slot_idx), p.text_muted);
+                                        table_mono_cell(&mut row, &format_grouped_f64(r.gross_kwh, 1), p.text_primary);
+                                        table_mono_cell(&mut row, &format_grouped_f64(r.dw_kwh, 1), p.text_primary);
+                                        table_mono_cell(&mut row, &format_grouped_f64(r.net_kwh, 1), p.text_primary);
+                                        table_mono_cell(&mut row, &format_grouped_f64(r.vppa_kwh, 1), p.text_primary);
 
-                                    table_cell(&mut row, false, |ui| {
-                                        let (txt, bg, fg) = match r.status {
-                                            IntervalStatus::Surplus => ("Surplus", p.success_bg, p.success_fg),
-                                            IntervalStatus::Deficit => ("Deficit", p.warning_bg, p.warning_fg),
-                                            IntervalStatus::Adequate => ("Adequate", p.primary_soft, p.primary),
+                                        table_cell(&mut row, false, |ui| {
+                                            let (txt, bg, fg) = match r.status {
+                                                IntervalStatus::Surplus => ("Surplus", p.success_bg, p.success_fg),
+                                                IntervalStatus::Deficit => ("Deficit", p.warning_bg, p.warning_fg),
+                                                IntervalStatus::Adequate => ("Adequate", p.primary_soft, p.primary),
+                                            };
+                                            badge(ui, txt, bg, fg);
+                                        });
+
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.vwem_cents), p.text_primary);
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.strike_cents), p.text_primary);
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.cfd_cents), p.text_primary);
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.retail_cents), p.text_primary);
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.cost_dppa_usd), p.text_primary);
+                                        let sav_color = if r.vppa_savings_usd >= 0.0 {
+                                            p.success_fg
+                                        } else {
+                                            p.error_fg
                                         };
-                                        badge(ui, txt, bg, fg);
+                                        table_mono_cell(&mut row, &format!("{:.2}", r.vppa_savings_usd), sav_color);
                                     });
-
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.vwem_cents), p.text_primary);
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.strike_cents), p.text_primary);
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.cfd_cents), p.text_primary);
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.retail_cents), p.text_primary);
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.cost_dppa_usd), p.text_primary);
-                                    let sav_color = if r.vppa_savings_usd >= 0.0 {
-                                        p.success_fg
-                                    } else {
-                                        p.error_fg
-                                    };
-                                    table_mono_cell(&mut row, &format!("{:.2}", r.vppa_savings_usd), sav_color);
-                                });
-                            }
-                        });
+                                }
+                            });
+                    });
                 });
         }
 

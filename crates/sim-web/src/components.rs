@@ -433,6 +433,14 @@ pub fn uint_input_with_unit(
     changed
 }
 
+/// Sets compact item spacing around `TableBuilder` so header/body cells bridge column gaps without clipping hairlines.
+pub fn hairline_table_scope(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+        add_contents(ui);
+    });
+}
+
 /// Paints a subtle tinted table header cell with top/bottom 1px hairlines.
 pub fn table_header_cell(
     row: &mut egui_extras::TableRow<'_, '_>,
@@ -441,7 +449,9 @@ pub fn table_header_cell(
 ) {
     row.col(|ui| {
         let p = palette(ui);
-        let gapless = ui.max_rect().expand2(0.5 * ui.spacing().item_spacing);
+        let half_gap = (0.5 * ui.spacing().item_spacing)
+            .min(egui::Vec2::splat(ui.visuals().clip_rect_margin));
+        let gapless = ui.max_rect().expand2(half_gap);
         ui.painter()
             .rect_filled(gapless, CornerRadius::ZERO, p.bg_subtle);
         ui.painter().line_segment(
@@ -485,7 +495,9 @@ pub fn table_cell(
 ) -> egui::Response {
     row.col(|ui| {
         let p = palette(ui);
-        let gapless = ui.max_rect().expand2(0.5 * ui.spacing().item_spacing);
+        let half_gap = (0.5 * ui.spacing().item_spacing)
+            .min(egui::Vec2::splat(ui.visuals().clip_rect_margin));
+        let gapless = ui.max_rect().expand2(half_gap);
         let y = gapless.max.y - 0.5;
         ui.painter().line_segment(
             [egui::pos2(gapless.min.x, y), egui::pos2(gapless.max.x, y)],
@@ -849,7 +861,7 @@ pub fn render_upload_dropzone(
                 );
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    let total_btn_w = 248.0_f32;
+                    let total_btn_w = 224.0_f32;
                     let pad = ((ui.available_width() - total_btn_w) * 0.5).max(0.0);
                     ui.add_space(pad);
                     if primary_button(
@@ -860,7 +872,7 @@ pub fn render_upload_dropzone(
                     {
                         browse_clicked = true;
                     }
-                    if secondary_button(ui, "Load Sample (DI)").clicked() {
+                    if secondary_button(ui, "Load Sample").clicked() {
                         sample_clicked = true;
                     }
                 });
@@ -960,6 +972,36 @@ pub fn format_slot_hhmm(slot: f64) -> String {
     let hh = total_mins / 60;
     let mm = total_mins % 60;
     format!("{hh:02}:{mm:02}")
+}
+
+/// Formats half-hour boundary `0..=48` as `HH:MM` (`0` -> `"00:00"`, `24` -> `"12:00"`, `48` -> `"24:00"`).
+pub fn format_hour_boundary_hhmm(boundary: f64) -> String {
+    let rounded = boundary.round();
+    if (boundary - rounded).abs() > 0.05 || !(0.0..=48.0).contains(&rounded) {
+        return String::new();
+    }
+    let total_mins = (rounded as u32) * 30;
+    format!("{:02}:{:02}", total_mins / 60, total_mins % 60)
+}
+
+/// Grid spacer marking 3-hour and 6-hour boundaries on `[0.0, 48.0]` consumption bar charts.
+pub fn interval_48_grid_spacer(_input: GridInput) -> Vec<GridMark> {
+    let major = [0.0, 12.0, 24.0, 36.0, 48.0];
+    let minor = [6.0, 18.0, 30.0, 42.0];
+    let mut marks = Vec::with_capacity(major.len() + minor.len());
+    for v in major {
+        marks.push(GridMark {
+            value: v,
+            step_size: 12.0,
+        });
+    }
+    for v in minor {
+        marks.push(GridMark {
+            value: v,
+            step_size: 6.0,
+        });
+    }
+    marks
 }
 
 /// Grid spacer marking 3-hour and 6-hour boundaries on 48-slot load profiles.
@@ -1085,6 +1127,10 @@ mod tests {
         assert_eq!(format_slot_hhmm(23.0), "12:00");
         assert_eq!(format_slot_hhmm(47.0), "24:00");
         assert_eq!(format_slot_hhmm(48.0), "");
+        assert_eq!(format_hour_boundary_hhmm(0.0), "00:00");
+        assert_eq!(format_hour_boundary_hhmm(24.0), "12:00");
+        assert_eq!(format_hour_boundary_hhmm(48.0), "24:00");
+        assert_eq!(format_hour_boundary_hhmm(49.0), "");
         assert_eq!(format_year_tick(0.0), "2022");
         assert_eq!(format_year_tick(3.0), "2025");
         assert_eq!(format_compact_usd(45200.0), "$45k");

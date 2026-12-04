@@ -95,19 +95,30 @@ pub fn render_left_sidebar(ctx: &egui::Context, app: &mut EnergySimApp) {
             // 3. Bottom Utilities (Theme Toggle & Cloud Account Status)
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 // Cloud user / offline shortcut
-                let (cloud_icon, cloud_label, cloud_color) = if let Some(sess) = &app.session {
-                    let email = sess.user.email.as_deref().unwrap_or("Cloud Online");
-                    (regular::CLOUD, email.to_string(), p.primary)
-                } else {
-                    (regular::CLOUD_SLASH, "Cloud: Offline".to_string(), p.text_muted)
-                };
+                let (cloud_icon, cloud_label, cloud_color, cloud_tip) =
+                    if let Some(sess) = &app.session {
+                        let email = sess.user.email.as_deref().unwrap_or("Online");
+                        (
+                            regular::CLOUD,
+                            email.to_string(),
+                            p.primary,
+                            format!("{email} (open Projects)"),
+                        )
+                    } else {
+                        (
+                            regular::CLOUD_SLASH,
+                            "Offline Mode".to_string(),
+                            p.text_muted,
+                            "Working offline — open Projects to sign in".to_string(),
+                        )
+                    };
                 if sidebar_footer_item(
                     ui,
                     cloud_icon,
                     &cloud_label,
                     cloud_color,
                     collapsed,
-                    &format!("{} (open Projects)", cloud_label),
+                    &cloud_tip,
                 ) {
                     app.active_tab = AppTab::ProjectsCloud;
                 }
@@ -250,8 +261,8 @@ pub fn render_top_context_header(ctx: &egui::Context, app: &mut EnergySimApp) {
                             {
                                 trigger_file_pick(app.pending_upload.clone(), ctx.clone());
                             }
-                            if !narrow && secondary_button(ui, "Load Sample (DI)").clicked() {
-                                app.load_sample_di();
+                            if !narrow && secondary_button(ui, "Load Sample").clicked() {
+                                app.load_sample_data();
                             }
                         }
                         AppTab::OffersParams => {
@@ -509,6 +520,9 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
 
 /// Global keyboard shortcuts (never steal input while typing in text fields).
 pub fn handle_keyboard_shortcuts(ctx: &egui::Context, app: &mut EnergySimApp) {
+    if !app.entered_workspace {
+        return;
+    }
     if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && app.show_shortcuts_modal {
         app.show_shortcuts_modal = false;
         return;

@@ -5,24 +5,226 @@ use egui_plot::{Legend, Line, Plot, PlotPoints};
 use sim_sync::DatasetStatus;
 
 use crate::components::{
-    badge, banner_frame, card_frame, confirm_modal, danger_button, empty_state_card,
+    badge, card_frame, confirm_modal, danger_button, empty_state_card,
     format_grouped_f64, format_grouped_usize, format_slot_hhmm, format_usd_grouped,
-    ghost_icon_button, primary_button, secondary_button, segmented_pills, skeleton_bars,
-    slot_grid_spacer, subtle_card_frame, table_cell, table_header_cell, table_mono_cell,
-    table_text_cell, toggle_switch, underline_tabs,
+    ghost_icon_button, hairline_table_scope, mixed_icon_text, primary_button, secondary_button,
+    segmented_pills, skeleton_bars, slot_grid_spacer, subtle_card_frame, table_cell,
+    table_header_cell, table_mono_cell, table_text_cell, toggle_switch, underline_tabs,
 };
+use crate::prefs::ThemeMode;
 use crate::state::{AppTab, DatasetStatusFilter, EnergySimApp, SiteSubTab};
 use crate::sync_bridge::{
     run_activate_dataset, run_create_customer, run_create_site, run_delete_customer,
     run_load_dataset_bytes, run_mark_superseded, run_sign_in, run_sign_out,
     run_update_customer, run_upload_dataset,
 };
-use crate::theme::{mono_font, palette, semibold_font};
-use crate::views::shell::is_narrow_viewport;
+use crate::theme::{icon_font, mono_font, palette, palette_for_ctx, semibold_font};
+use crate::views::shell::{is_narrow_viewport, render_unified_status_strip};
+
+pub fn render_login_gate(ctx: &egui::Context, app: &mut EnergySimApp) {
+    let p = palette_for_ctx(ctx);
+
+    egui::CentralPanel::default()
+        .frame(
+            Frame::NONE
+                .fill(p.bg_canvas)
+                .inner_margin(Margin::symmetric(24, 18)),
+        )
+        .show(ctx, |ui| {
+            // Subtle top-right theme toggle on the entry screen
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let theme_icon = match app.ui_prefs.theme_mode {
+                        ThemeMode::System => regular::DESKTOP,
+                        ThemeMode::Light => regular::SUN,
+                        ThemeMode::Dark => regular::MOON,
+                    };
+                    let label = format!("{theme_icon} {}", app.ui_prefs.theme_mode.label());
+                    if secondary_button(ui, &label).clicked() {
+                        app.update_prefs(ctx, |prefs| {
+                            prefs.theme_mode = prefs.theme_mode.next();
+                        });
+                    }
+                });
+            });
+
+            let avail_h = ui.available_height();
+            let top_pad = ((avail_h - 380.0) * 0.42).max(16.0);
+
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.add_space(top_pad);
+                    let avail_w = ui.available_width();
+                    let card_w = avail_w.min(400.0);
+                    let pad_left = ((avail_w - card_w) * 0.5).max(0.0);
+
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if pad_left > 0.0 {
+                            ui.add_space(pad_left);
+                        }
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(card_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(card_w);
+                                render_internal_login_card(ui, app, ctx);
+                            },
+                        );
+                    });
+                });
+        });
+}
+
+fn render_internal_login_card(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui::Context) {
+    let p = palette(ui);
+    card_frame(p).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            Frame::NONE
+                .fill(p.primary_soft)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(9))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(regular::LIGHTNING)
+                            .font(icon_font(18.0))
+                            .color(p.primary),
+                    );
+                });
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.label(
+                    egui::RichText::new("Energy Sim")
+                        .font(semibold_font(17.0))
+                        .color(p.text_primary),
+                );
+                ui.label(
+                    egui::RichText::new("Internal Simulation Portal")
+                        .size(12.5)
+                        .color(p.text_muted),
+                );
+            });
+        });
+
+        ui.add_space(14.0);
+        render_unified_status_strip(ui, app);
+
+        let field_w = ui.available_width();
+
+        if let Some(err) = &app.sync_config_error {
+            subtle_card_frame(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} Cloud workspace is not configured ({err}).",
+                        regular::INFO
+                    ))
+                    .size(12.0)
+                    .color(p.text_muted),
+                );
+            });
+            ui.add_space(12.0);
+            let offline_primary = egui::Button::new(mixed_icon_text(
+                "Work Offline ->",
+                semibold_font(13.5),
+                p.primary_fg,
+            ))
+            .fill(p.primary)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(field_w, 36.0));
+            if ui.add(offline_primary).clicked() {
+                app.sync_status = None;
+                app.entered_workspace = true;
+                app.active_tab = AppTab::ProjectsCloud;
+            }
+            return;
+        }
+
+        if let Some(client) = app.sync_client.clone() {
+            ui.label(egui::RichText::new("Account").size(12.5).color(p.text_muted));
+            ui.add_space(3.0);
+            let email_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.login_email)
+                    .hint_text("username@company.com")
+                    .margin(Margin::symmetric(10, 8))
+                    .desired_width(field_w),
+            );
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Password").size(12.5).color(p.text_muted));
+            ui.add_space(3.0);
+            let pass_resp = ui.add(
+                egui::TextEdit::singleline(&mut app.login_password)
+                    .password(true)
+                    .hint_text("Enter password")
+                    .margin(Margin::symmetric(10, 8))
+                    .desired_width(field_w),
+            );
+
+            let submit_enter = (email_resp.lost_focus() || pass_resp.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+            let can_submit = !app.login_email.trim().is_empty()
+                && !app.login_password.is_empty()
+                && app.sync_busy.is_none();
+
+            ui.add_space(16.0);
+            ui.add_enabled_ui(can_submit, |ui| {
+                let sign_in_btn = egui::Button::new(mixed_icon_text(
+                    &format!("{} Sign In", regular::SIGN_IN),
+                    semibold_font(13.5),
+                    p.primary_fg,
+                ))
+                .fill(p.primary)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(8))
+                .min_size(egui::vec2(field_w, 36.0));
+                if ui.add(sign_in_btn).clicked() || (can_submit && submit_enter) {
+                    app.sync_busy = Some("Signing in...".to_string());
+                    run_sign_in(
+                        client,
+                        app.sync_queue.clone(),
+                        ctx.clone(),
+                        app.login_email.trim().to_string(),
+                        app.login_password.clone(),
+                    );
+                }
+            });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            let offline_btn = egui::Button::new(mixed_icon_text(
+                "Work Offline",
+                semibold_font(13.0),
+                p.text_primary,
+            ))
+            .fill(egui::Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0_f32, p.border))
+            .corner_radius(CornerRadius::same(8))
+            .min_size(egui::vec2(field_w, 34.0));
+            if ui.add(offline_btn).clicked() {
+                app.sync_status = None;
+                app.entered_workspace = true;
+                app.active_tab = AppTab::ProjectsCloud;
+            }
+            ui.add_space(6.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new("Continue locally without cloud project sync")
+                        .size(11.5)
+                        .color(p.text_muted),
+                );
+            });
+        }
+    });
+}
 
 pub fn render_projects_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui::Context) {
     if app.session.is_none() {
-        render_centered_auth_card(ui, app, ctx);
+        render_offline_projects_view(ui, app);
         return;
     }
 
@@ -69,127 +271,88 @@ pub fn render_projects_view(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egu
     render_delete_customer_modal(app, ctx);
 }
 
-fn render_centered_auth_card(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &egui::Context) {
+fn render_offline_projects_view(ui: &mut egui::Ui, app: &mut EnergySimApp) {
     let p = palette(ui);
-    let avail_w = ui.available_width();
-    let card_w = avail_w.min(430.0);
-    let pad_left = ((avail_w - card_w) * 0.5).max(0.0);
-
-    ui.add_space(28.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        if pad_left > 0.0 {
-            ui.add_space(pad_left);
-        }
-        ui.allocate_ui_with_layout(
-            egui::vec2(card_w, 0.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.set_width(card_w);
-                card_frame(p).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        Frame::NONE
-                            .fill(p.primary_soft)
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new(regular::CLOUD)
-                                        .size(18.0)
-                                        .color(p.primary),
-                                );
-                            });
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                egui::RichText::new("Supabase Cloud Workspace")
-                                    .font(semibold_font(16.5))
-                                    .color(p.text_primary),
-                            );
-                            ui.label(
-                                egui::RichText::new(
-                                    "Sign in to sync customers, sites, datasets, and simulation snapshots.",
-                                )
-                                .size(12.5)
-                                .color(p.text_muted),
-                            );
-                        });
-                    });
-
-                    ui.add_space(14.0);
-
-                    if let Some(err) = &app.sync_config_error {
-                        banner_frame(p.warning_bg, p.warning_fg).show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} Cloud sync unavailable ({err}). Set SUPABASE_URL and SUPABASE_ANON_KEY to enable sync.",
-                                    regular::WARNING
-                                ))
-                                .size(12.5)
-                                .color(p.warning_fg),
-                            );
-                        });
-                        ui.add_space(12.0);
-                        if primary_button(ui, "Work Offline in Import & Profile ->").clicked() {
-                            app.active_tab = AppTab::ImportProfile;
-                        }
-                        return;
-                    }
-
-                    if let Some(client) = app.sync_client.clone() {
-                        let field_w = ui.available_width();
-                        ui.label(egui::RichText::new("Email").size(12.5).color(p.text_muted));
-                        let email_resp = ui.add(
-                            egui::TextEdit::singleline(&mut app.login_email)
-                                .hint_text("analyst@company.com")
-                                .desired_width(field_w),
-                        );
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new("Password").size(12.5).color(p.text_muted));
-                        let pass_resp = ui.add(
-                            egui::TextEdit::singleline(&mut app.login_password)
-                                .password(true)
-                                .desired_width(field_w),
-                        );
-
-                        let submit_enter = (email_resp.lost_focus() || pass_resp.lost_focus())
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
-
-                        let can_submit = !app.login_email.trim().is_empty()
-                            && !app.login_password.is_empty()
-                            && app.sync_busy.is_none();
-
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(can_submit, |ui| {
-                                if primary_button(
-                                    ui,
-                                    &format!("{} Sign In", regular::SIGN_IN),
-                                )
-                                .clicked()
-                                    || (can_submit && submit_enter)
-                                {
-                                    app.sync_busy = Some("Signing in...".to_string());
-                                    run_sign_in(
-                                        client,
-                                        app.sync_queue.clone(),
-                                        ctx.clone(),
-                                        app.login_email.trim().to_string(),
-                                        app.login_password.clone(),
-                                    );
-                                }
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if secondary_button(ui, "Work Offline ->").clicked() {
-                                    app.active_tab = AppTab::ImportProfile;
-                                }
-                            });
-                        });
-                    }
-                });
-            },
+    card_frame(p).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(mixed_icon_text(
+                &format!("{} Projects", regular::BUILDINGS),
+                semibold_font(17.0),
+                p.text_primary,
+            ));
+            badge(ui, "Offline Mode", p.bg_subtle, p.text_muted);
+        });
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "You are working locally in Offline Mode. Customer and site cloud synchronization is paused; consumption files, offers, and simulation outputs stay within this session.",
+            )
+            .size(13.0)
+            .color(p.text_muted),
         );
+        ui.add_space(14.0);
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, "Open Import & Profile ->").clicked() {
+                app.active_tab = AppTab::ImportProfile;
+            }
+            if app.sync_client.is_some()
+                && secondary_button(ui, &format!("{} Sign In to Sync Projects", regular::SIGN_IN))
+                    .clicked()
+            {
+                app.sync_status = None;
+                app.entered_workspace = false;
+            }
+        });
+        if let Some(err) = &app.sync_config_error {
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new(format!("Cloud sync unavailable: {err}"))
+                    .size(12.0)
+                    .color(p.text_muted),
+            );
+        }
     });
+
+    if app.uploaded_filename.is_some() || !app.results.is_empty() {
+        ui.add_space(12.0);
+        card_frame(p).show(ui, |ui| {
+            ui.label(
+                egui::RichText::new("Current Local Session")
+                    .font(semibold_font(15.0))
+                    .color(p.text_primary),
+            );
+            ui.add_space(8.0);
+            if let Some(name) = &app.uploaded_filename {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Loaded file: {} ({} intervals)",
+                        name,
+                        format_grouped_usize(app.records.len())
+                    ))
+                    .size(13.0)
+                    .color(p.text_primary),
+                );
+            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "Configured offers: {}   •   Simulated results: {}",
+                    app.offer_drafts.len(),
+                    app.results.len()
+                ))
+                .size(12.5)
+                .color(p.text_muted),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if secondary_button(ui, "Configure Offers ->").clicked() {
+                    app.active_tab = AppTab::OffersParams;
+                }
+                if !app.results.is_empty() && secondary_button(ui, "View Results ->").clicked() {
+                    app.active_tab = AppTab::ResultsExport;
+                }
+            });
+        });
+    }
 }
 
 fn render_workspace_top_strip(
@@ -789,105 +952,107 @@ fn render_site_datasets_subtab(
             egui::ScrollArea::horizontal()
                 .id_salt("cloud_datasets_scroll")
                 .show(ui, |ui| {
-                    TableBuilder::new(ui)
-                        .id_salt("cloud_datasets_hairline_table")
-                        .striped(false)
-                        .vscroll(false)
-                        .sense(Sense::hover())
-                        .column(Column::exact(60.0))
-                        .column(Column::exact(105.0))
-                        .column(Column::initial(150.0).at_least(120.0))
-                        .column(Column::exact(140.0))
-                        .column(Column::exact(76.0))
-                        .column(Column::initial(160.0).at_least(130.0))
-                        .column(Column::exact(220.0))
-                        .header(30.0, |mut header| {
-                            table_header_cell(&mut header, "Ver", false);
-                            table_header_cell(&mut header, "Status", false);
-                            table_header_cell(&mut header, "Label", false);
-                            table_header_cell(&mut header, "Year / Period", false);
-                            table_header_cell(&mut header, "Rows", true);
-                            table_header_cell(&mut header, "Filename", false);
-                            table_header_cell(&mut header, "Actions", false);
-                        })
-                        .body(|mut body| {
-                            for ds in &filtered_datasets {
-                                let is_loaded = app.loaded_dataset_id == Some(ds.id);
-                                body.row(36.0, |mut row| {
-                                    let ver_txt = if is_loaded {
-                                        format!("v{} *", ds.version_no)
-                                    } else {
-                                        format!("v{}", ds.version_no)
-                                    };
-                                    table_text_cell(
-                                        &mut row,
-                                        &ver_txt,
-                                        is_loaded,
-                                        if is_loaded { p.primary } else { p.text_primary },
-                                    );
-
-                                    table_cell(&mut row, false, |ui| {
-                                        let (st_txt, st_bg, st_fg) = match ds.status {
-                                            DatasetStatus::Active => ("ACTIVE", p.success_bg, p.success_fg),
-                                            DatasetStatus::Archived => ("ARCHIVED", p.bg_subtle, p.text_muted),
-                                            DatasetStatus::Draft => ("DRAFT", p.warning_bg, p.warning_fg),
-                                            DatasetStatus::Superseded => ("SUPERSEDED", p.error_bg, p.error_fg),
+                    hairline_table_scope(ui, |ui| {
+                        TableBuilder::new(ui)
+                            .id_salt("cloud_datasets_hairline_table")
+                            .striped(false)
+                            .vscroll(false)
+                            .sense(Sense::hover())
+                            .column(Column::exact(60.0))
+                            .column(Column::exact(105.0))
+                            .column(Column::initial(150.0).at_least(120.0).clip(true))
+                            .column(Column::exact(140.0))
+                            .column(Column::exact(76.0))
+                            .column(Column::initial(160.0).at_least(130.0).clip(true))
+                            .column(Column::exact(220.0))
+                            .header(30.0, |mut header| {
+                                table_header_cell(&mut header, "Ver", false);
+                                table_header_cell(&mut header, "Status", false);
+                                table_header_cell(&mut header, "Label", false);
+                                table_header_cell(&mut header, "Year / Period", false);
+                                table_header_cell(&mut header, "Rows", true);
+                                table_header_cell(&mut header, "Filename", false);
+                                table_header_cell(&mut header, "Actions", false);
+                            })
+                            .body(|mut body| {
+                                for ds in &filtered_datasets {
+                                    let is_loaded = app.loaded_dataset_id == Some(ds.id);
+                                    body.row(36.0, |mut row| {
+                                        let ver_txt = if is_loaded {
+                                            format!("v{} *", ds.version_no)
+                                        } else {
+                                            format!("v{}", ds.version_no)
                                         };
-                                        badge(ui, st_txt, st_bg, st_fg);
-                                    });
+                                        table_text_cell(
+                                            &mut row,
+                                            &ver_txt,
+                                            is_loaded,
+                                            if is_loaded { p.primary } else { p.text_primary },
+                                        );
 
-                                    let lbl = if ds.label.is_empty() { "-" } else { &ds.label };
-                                    table_text_cell(&mut row, lbl, false, p.text_primary);
+                                        table_cell(&mut row, false, |ui| {
+                                            let (st_txt, st_bg, st_fg) = match ds.status {
+                                                DatasetStatus::Active => ("ACTIVE", p.success_bg, p.success_fg),
+                                                DatasetStatus::Archived => ("ARCHIVED", p.bg_subtle, p.text_muted),
+                                                DatasetStatus::Draft => ("DRAFT", p.warning_bg, p.warning_fg),
+                                                DatasetStatus::Superseded => ("SUPERSEDED", p.error_bg, p.error_fg),
+                                            };
+                                            badge(ui, st_txt, st_bg, st_fg);
+                                        });
 
-                                    let period = match (ds.data_year, ds.period_start, ds.period_end) {
-                                        (Some(y), Some(s), Some(e)) => format!("{y} ({s}..{e})"),
-                                        (Some(y), _, _) => format!("{y}"),
-                                        _ => "-".to_string(),
-                                    };
-                                    table_text_cell(&mut row, &period, false, p.text_muted);
+                                        let lbl = if ds.label.is_empty() { "-" } else { &ds.label };
+                                        table_text_cell(&mut row, lbl, false, p.text_primary);
 
-                                    table_mono_cell(
-                                        &mut row,
-                                        &format_grouped_usize(ds.row_count as usize),
-                                        p.text_primary,
-                                    );
-                                    table_text_cell(&mut row, &ds.source_filename, false, p.text_muted);
+                                        let period = match (ds.data_year, ds.period_start, ds.period_end) {
+                                            (Some(y), Some(s), Some(e)) => format!("{y} ({s}..{e})"),
+                                            (Some(y), _, _) => format!("{y}"),
+                                            _ => "-".to_string(),
+                                        };
+                                        table_text_cell(&mut row, &period, false, p.text_muted);
 
-                                    table_cell(&mut row, false, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            if secondary_button(ui, "Load").clicked()
-                                                && app.sync_busy.is_none()
-                                            {
-                                                action_load = Some(ds.clone());
-                                            }
-                                            if ds.status != DatasetStatus::Active {
-                                                ui.add_enabled_ui(
-                                                    ds.is_simulatable() && app.sync_busy.is_none(),
-                                                    |ui| {
-                                                        if secondary_button(ui, "Activate")
-                                                            .on_hover_text(
-                                                                "Requires 17,520 rows and zero blocking errors",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            action_activate = Some(ds.id);
-                                                        }
-                                                    },
-                                                );
-                                            }
-                                            if ds.status != DatasetStatus::Superseded
-                                                && ds.status != DatasetStatus::Active
-                                                && secondary_button(ui, "Supersede").clicked()
-                                                && app.sync_busy.is_none()
-                                            {
-                                                action_supersede = Some(ds.id);
-                                            }
+                                        table_mono_cell(
+                                            &mut row,
+                                            &format_grouped_usize(ds.row_count as usize),
+                                            p.text_primary,
+                                        );
+                                        table_text_cell(&mut row, &ds.source_filename, false, p.text_muted);
+
+                                        table_cell(&mut row, false, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                if secondary_button(ui, "Load").clicked()
+                                                    && app.sync_busy.is_none()
+                                                {
+                                                    action_load = Some(ds.clone());
+                                                }
+                                                if ds.status != DatasetStatus::Active {
+                                                    ui.add_enabled_ui(
+                                                        ds.is_simulatable() && app.sync_busy.is_none(),
+                                                        |ui| {
+                                                            if secondary_button(ui, "Activate")
+                                                                .on_hover_text(
+                                                                    "Requires 17,520 rows and zero blocking errors",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                action_activate = Some(ds.id);
+                                                            }
+                                                        },
+                                                    );
+                                                }
+                                                if ds.status != DatasetStatus::Superseded
+                                                    && ds.status != DatasetStatus::Active
+                                                    && secondary_button(ui, "Supersede").clicked()
+                                                    && app.sync_busy.is_none()
+                                                {
+                                                    action_supersede = Some(ds.id);
+                                                }
+                                            });
                                         });
                                     });
-                                });
-                            }
-                        });
+                                }
+                            });
+                    });
                 });
         }
 
@@ -1103,63 +1268,65 @@ fn render_site_offers_subtab(ui: &mut egui::Ui, app: &mut EnergySimApp, ctx: &eg
         egui::ScrollArea::horizontal()
             .id_salt("cloud_offers_scroll")
             .show(ui, |ui| {
-                TableBuilder::new(ui)
-                    .id_salt("cloud_offers_hairline_table")
-                    .striped(false)
-                    .vscroll(false)
-                    .sense(Sense::hover())
-                    .column(Column::initial(220.0).at_least(160.0))
-                    .column(Column::exact(68.0))
-                    .column(Column::exact(105.0))
-                    .column(Column::exact(105.0))
-                    .column(Column::exact(105.0))
-                    .column(Column::exact(140.0))
-                    .header(30.0, |mut header| {
-                        table_header_cell(&mut header, "Offer Name", false);
-                        table_header_cell(&mut header, "Version", true);
-                        table_header_cell(&mut header, "RTS", true);
-                        table_header_cell(&mut header, "Solar vPPA", true);
-                        table_header_cell(&mut header, "Wind vPPA", true);
-                        table_header_cell(&mut header, "Updated", false);
-                    })
-                    .body(|mut body| {
-                        for o in &app.cloud_offers {
-                            body.row(34.0, |mut row| {
-                                table_text_cell(&mut row, &o.name, true, p.text_primary);
-                                table_mono_cell(&mut row, &format!("v{}", o.version), p.text_muted);
-                                table_mono_cell(
-                                    &mut row,
-                                    &o.rts_config_json
-                                        .as_ref()
-                                        .map(|r| format!("{:.2} MWp", r.size_mwp))
-                                        .unwrap_or_else(|| "-".to_string()),
-                                    p.text_primary,
-                                );
-                                table_mono_cell(
-                                    &mut row,
-                                    &o.solar_vppa_config_json
-                                        .as_ref()
-                                        .map(|s| format!("{:.2} MWp", s.size_mwp))
-                                        .unwrap_or_else(|| "-".to_string()),
-                                    p.text_primary,
-                                );
-                                table_mono_cell(
-                                    &mut row,
-                                    &o.wind_vppa_config_json
-                                        .as_ref()
-                                        .map(|w| format!("{:.2} MW", w.size_mw))
-                                        .unwrap_or_else(|| "-".to_string()),
-                                    p.text_primary,
-                                );
-                                table_text_cell(
-                                    &mut row,
-                                    &o.updated_at.format("%Y-%m-%d %H:%M").to_string(),
-                                    false,
-                                    p.text_muted,
-                                );
-                            });
-                        }
-                    });
+                hairline_table_scope(ui, |ui| {
+                    TableBuilder::new(ui)
+                        .id_salt("cloud_offers_hairline_table")
+                        .striped(false)
+                        .vscroll(false)
+                        .sense(Sense::hover())
+                        .column(Column::initial(220.0).at_least(160.0).clip(true))
+                        .column(Column::exact(68.0))
+                        .column(Column::exact(105.0))
+                        .column(Column::exact(105.0))
+                        .column(Column::exact(105.0))
+                        .column(Column::exact(140.0))
+                        .header(30.0, |mut header| {
+                            table_header_cell(&mut header, "Offer Name", false);
+                            table_header_cell(&mut header, "Version", true);
+                            table_header_cell(&mut header, "RTS", true);
+                            table_header_cell(&mut header, "Solar vPPA", true);
+                            table_header_cell(&mut header, "Wind vPPA", true);
+                            table_header_cell(&mut header, "Updated", false);
+                        })
+                        .body(|mut body| {
+                            for o in &app.cloud_offers {
+                                body.row(34.0, |mut row| {
+                                    table_text_cell(&mut row, &o.name, true, p.text_primary);
+                                    table_mono_cell(&mut row, &format!("v{}", o.version), p.text_muted);
+                                    table_mono_cell(
+                                        &mut row,
+                                        &o.rts_config_json
+                                            .as_ref()
+                                            .map(|r| format!("{:.2} MWp", r.size_mwp))
+                                            .unwrap_or_else(|| "-".to_string()),
+                                        p.text_primary,
+                                    );
+                                    table_mono_cell(
+                                        &mut row,
+                                        &o.solar_vppa_config_json
+                                            .as_ref()
+                                            .map(|s| format!("{:.2} MWp", s.size_mwp))
+                                            .unwrap_or_else(|| "-".to_string()),
+                                        p.text_primary,
+                                    );
+                                    table_mono_cell(
+                                        &mut row,
+                                        &o.wind_vppa_config_json
+                                            .as_ref()
+                                            .map(|w| format!("{:.2} MW", w.size_mw))
+                                            .unwrap_or_else(|| "-".to_string()),
+                                        p.text_primary,
+                                    );
+                                    table_text_cell(
+                                        &mut row,
+                                        &o.updated_at.format("%Y-%m-%d %H:%M").to_string(),
+                                        false,
+                                        p.text_muted,
+                                    );
+                                });
+                            }
+                        });
+                });
             });
     }
 }
@@ -1183,116 +1350,118 @@ fn render_site_runs_subtab(ui: &mut egui::Ui, app: &mut EnergySimApp) {
     egui::ScrollArea::horizontal()
         .id_salt("sim_runs_scroll")
         .show(ui, |ui| {
-            TableBuilder::new(ui)
-                .id_salt("sim_runs_hairline_table")
-                .striped(false)
-                .vscroll(false)
-                .sense(Sense::hover())
-                .column(Column::exact(132.0))
-                .column(Column::initial(180.0).at_least(140.0))
-                .column(Column::exact(125.0))
-                .column(Column::exact(125.0))
-                .column(Column::exact(115.0))
-                .column(Column::exact(82.0))
-                .column(Column::exact(115.0))
-                .column(Column::exact(105.0))
-                .header(30.0, |mut header| {
-                    table_header_cell(&mut header, "Run Time (UTC)", false);
-                    table_header_cell(&mut header, "Offer", false);
-                    table_header_cell(&mut header, "Baseline Dataset", false);
-                    table_header_cell(&mut header, "VWEM Bundle", false);
-                    table_header_cell(&mut header, "4-Yr Savings", true);
-                    table_header_cell(&mut header, "RE %", true);
-                    table_header_cell(&mut header, "Cost / REC", true);
-                    table_header_cell(&mut header, "Cost Change", true);
-                })
-                .body(|mut body| {
-                    for run in &app.simulation_runs {
-                        body.row(34.0, |mut row| {
-                            table_text_cell(
-                                &mut row,
-                                &run.run_at.format("%Y-%m-%d %H:%M").to_string(),
-                                false,
-                                p.text_muted,
-                            );
-                            let offer_name = app
-                                .cloud_offers
-                                .iter()
-                                .find(|o| o.id == run.offer_id)
-                                .map(|o| o.name.as_str())
-                                .unwrap_or("Unknown Offer");
-                            table_text_cell(&mut row, offer_name, true, p.text_primary);
+            hairline_table_scope(ui, |ui| {
+                TableBuilder::new(ui)
+                    .id_salt("sim_runs_hairline_table")
+                    .striped(false)
+                    .vscroll(false)
+                    .sense(Sense::hover())
+                    .column(Column::exact(132.0))
+                    .column(Column::initial(180.0).at_least(140.0).clip(true))
+                    .column(Column::exact(125.0))
+                    .column(Column::exact(125.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(82.0))
+                    .column(Column::exact(115.0))
+                    .column(Column::exact(105.0))
+                    .header(30.0, |mut header| {
+                        table_header_cell(&mut header, "Run Time (UTC)", false);
+                        table_header_cell(&mut header, "Offer", false);
+                        table_header_cell(&mut header, "Baseline Dataset", false);
+                        table_header_cell(&mut header, "VWEM Bundle", false);
+                        table_header_cell(&mut header, "4-Yr Savings", true);
+                        table_header_cell(&mut header, "RE %", true);
+                        table_header_cell(&mut header, "Cost / REC", true);
+                        table_header_cell(&mut header, "Cost Change", true);
+                    })
+                    .body(|mut body| {
+                        for run in &app.simulation_runs {
+                            body.row(34.0, |mut row| {
+                                table_text_cell(
+                                    &mut row,
+                                    &run.run_at.format("%Y-%m-%d %H:%M").to_string(),
+                                    false,
+                                    p.text_muted,
+                                );
+                                let offer_name = app
+                                    .cloud_offers
+                                    .iter()
+                                    .find(|o| o.id == run.offer_id)
+                                    .map(|o| o.name.as_str())
+                                    .unwrap_or("Unknown Offer");
+                                table_text_cell(&mut row, offer_name, true, p.text_primary);
 
-                            let ds_info = app
-                                .cloud_datasets
-                                .iter()
-                                .find(|d| d.id == run.consumption_dataset_id);
-                            table_cell(&mut row, false, |ui| {
-                                if let Some(d) = ds_info {
-                                    let (txt, bg, fg) = match d.status {
-                                        DatasetStatus::Active => (
-                                            format!("v{} ACTIVE", d.version_no),
-                                            p.success_bg,
-                                            p.success_fg,
-                                        ),
-                                        DatasetStatus::Archived => (
-                                            format!("v{} ARCHIVED", d.version_no),
-                                            p.bg_subtle,
-                                            p.text_muted,
-                                        ),
-                                        DatasetStatus::Draft => (
-                                            format!("v{} DRAFT", d.version_no),
-                                            p.warning_bg,
-                                            p.warning_fg,
-                                        ),
-                                        DatasetStatus::Superseded => (
-                                            format!("v{} OLD", d.version_no),
-                                            p.error_bg,
-                                            p.error_fg,
-                                        ),
-                                    };
-                                    badge(ui, &txt, bg, fg);
+                                let ds_info = app
+                                    .cloud_datasets
+                                    .iter()
+                                    .find(|d| d.id == run.consumption_dataset_id);
+                                table_cell(&mut row, false, |ui| {
+                                    if let Some(d) = ds_info {
+                                        let (txt, bg, fg) = match d.status {
+                                            DatasetStatus::Active => (
+                                                format!("v{} ACTIVE", d.version_no),
+                                                p.success_bg,
+                                                p.success_fg,
+                                            ),
+                                            DatasetStatus::Archived => (
+                                                format!("v{} ARCHIVED", d.version_no),
+                                                p.bg_subtle,
+                                                p.text_muted,
+                                            ),
+                                            DatasetStatus::Draft => (
+                                                format!("v{} DRAFT", d.version_no),
+                                                p.warning_bg,
+                                                p.warning_fg,
+                                            ),
+                                            DatasetStatus::Superseded => (
+                                                format!("v{} OLD", d.version_no),
+                                                p.error_bg,
+                                                p.error_fg,
+                                            ),
+                                        };
+                                        badge(ui, &txt, bg, fg);
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new("Unknown").color(p.text_muted),
+                                        );
+                                    }
+                                });
+
+                                table_text_cell(&mut row, &run.vwem_bundle_version, false, p.text_muted);
+                                let s = &run.four_year_summary_json;
+                                let sav_color = if s.total_savings_usd >= 0.0 {
+                                    p.success_fg
                                 } else {
-                                    ui.label(
-                                        egui::RichText::new("Unknown").color(p.text_muted),
-                                    );
-                                }
+                                    p.error_fg
+                                };
+                                table_mono_cell(
+                                    &mut row,
+                                    &format_usd_grouped(s.total_savings_usd),
+                                    sav_color,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &format!("{:.1}%", s.total_fulfillment_pct * 100.0),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &s.cost_per_total_rec_usd
+                                        .map(|v| format!("${v:.2}"))
+                                        .unwrap_or_else(|| "-".to_string()),
+                                    p.text_primary,
+                                );
+                                table_mono_cell(
+                                    &mut row,
+                                    &s.change_in_total_electricity_cost_pct
+                                        .map(|v| format!("{:.2}%", v * 100.0))
+                                        .unwrap_or_else(|| "-".to_string()),
+                                    p.text_primary,
+                                );
                             });
-
-                            table_text_cell(&mut row, &run.vwem_bundle_version, false, p.text_muted);
-                            let s = &run.four_year_summary_json;
-                            let sav_color = if s.total_savings_usd >= 0.0 {
-                                p.success_fg
-                            } else {
-                                p.error_fg
-                            };
-                            table_mono_cell(
-                                &mut row,
-                                &format_usd_grouped(s.total_savings_usd),
-                                sav_color,
-                            );
-                            table_mono_cell(
-                                &mut row,
-                                &format!("{:.1}%", s.total_fulfillment_pct * 100.0),
-                                p.text_primary,
-                            );
-                            table_mono_cell(
-                                &mut row,
-                                &s.cost_per_total_rec_usd
-                                    .map(|v| format!("${v:.2}"))
-                                    .unwrap_or_else(|| "-".to_string()),
-                                p.text_primary,
-                            );
-                            table_mono_cell(
-                                &mut row,
-                                &s.change_in_total_electricity_cost_pct
-                                    .map(|v| format!("{:.2}%", v * 100.0))
-                                    .unwrap_or_else(|| "-".to_string()),
-                                p.text_primary,
-                            );
-                        });
-                    }
-                });
+                        }
+                    });
+            });
         });
 }
 

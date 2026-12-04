@@ -10,7 +10,7 @@ use theme::palette_for_ctx;
 use views::audit_view::render_audit_view;
 use views::import_view::render_import_view;
 use views::offers_view::render_offers_view;
-use views::projects_view::render_projects_view;
+use views::projects_view::{render_login_gate, render_projects_view};
 use views::results_view::render_results_view;
 use views::shell::{
     handle_keyboard_shortcuts, render_left_sidebar, render_shortcuts_modal,
@@ -31,6 +31,12 @@ impl EnergySimApp {
         }
         self.handle_dropped_files(ctx);
         self.poll_sync_events(ctx);
+
+        if !self.entered_workspace {
+            render_login_gate(ctx, self);
+            return;
+        }
+
         handle_keyboard_shortcuts(ctx, self);
 
         // 1. Collapsible Left Sidebar + Top Context Header
@@ -154,10 +160,15 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = EnergySimApp::init_with_ctx(&ctx, false);
 
+        // Login gate frame (light, wide) and narrow dark frame
+        assert!(!app.entered_workspace);
         run_headless_frame(&ctx, &mut app, 1280.0, 800.0);
-        // Second frame, narrow viewport, shortcuts modal, and dark mode
-        app.show_shortcuts_modal = true;
         configure_styles(&ctx, ThemeMode::Dark);
+        run_headless_frame(&ctx, &mut app, 720.0, 800.0);
+
+        // Enter offline workspace with shortcuts modal
+        app.entered_workspace = true;
+        app.show_shortcuts_modal = true;
         run_headless_frame(&ctx, &mut app, 720.0, 800.0);
     }
 
@@ -165,7 +176,23 @@ mod tests {
     fn headless_renders_all_tabs_with_sample_data() {
         let ctx = egui::Context::default();
         let mut app = EnergySimApp::init_with_ctx(&ctx, false);
-        app.load_sample_di();
+        app.entered_workspace = true;
+
+        // Import tab before any file is uploaded (preview must remain hidden)
+        app.active_tab = AppTab::ImportProfile;
+        assert!(app.daily_profile.is_none());
+        run_headless_frame(&ctx, &mut app, 1280.0, 800.0);
+
+        // Load sample data: validation details start collapsed
+        app.load_sample_data();
+        assert!(!app.show_validation_details);
+        assert!(app.daily_profile.is_some());
+        run_headless_frame(&ctx, &mut app, 1280.0, 800.0);
+
+        // Expand validation details and verify rendering
+        app.show_validation_details = true;
+        run_headless_frame(&ctx, &mut app, 1280.0, 800.0);
+
         app.run_simulations();
         assert!(
             !app.results.is_empty(),
@@ -183,5 +210,20 @@ mod tests {
             app.active_tab = tab;
             run_headless_frame(&ctx, &mut app, 1280.0, 800.0);
         }
+    }
+
+    #[test]
+    fn sign_out_clears_session_without_signed_out_banner() {
+        let ctx = egui::Context::default();
+        let mut app = EnergySimApp::init_with_ctx(&ctx, false);
+        app.entered_workspace = true;
+        app.sync_status = Some((false, "Signed in as analyst@example.com".to_string()));
+        if let Ok(mut q) = app.sync_queue.lock() {
+            q.push(crate::sync_bridge::SyncEvent::SignedOut);
+        }
+        app.poll_sync_events(&ctx);
+        assert!(!app.entered_workspace);
+        assert!(app.session.is_none());
+        assert!(app.sync_status.is_none());
     }
 }

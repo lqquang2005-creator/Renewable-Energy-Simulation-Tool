@@ -252,11 +252,8 @@ pub struct EnergySimApp {
 
     // Profile state
     pub profile_agg: ProfileAggregation,
-    pub profile_day_filter: DayFilter,
-    pub profile_overlay_weekday_sun: bool,
     pub daily_profile: Option<DailyProfile>,
-    pub weekday_profile: Option<DailyProfile>,
-    pub sunday_profile: Option<DailyProfile>,
+    pub show_validation_details: bool,
 
     // Operating assumptions
     pub assumptions: OperatingAssumptions,
@@ -278,6 +275,7 @@ pub struct EnergySimApp {
     pub audit_slot_filter: String,
 
     // Supabase Cloud sync state
+    pub entered_workspace: bool,
     pub sync_client: Option<Arc<SupabaseClient>>,
     pub sync_config_error: Option<String>,
     pub file_cache: Option<Arc<LocalFileCache>>,
@@ -390,14 +388,10 @@ impl EnergySimApp {
         install_fonts(ctx);
         configure_styles(ctx, ui_prefs.theme_mode);
 
-        let initial_tab = if sync_config_error.is_some() {
-            AppTab::ImportProfile
-        } else {
-            AppTab::ProjectsCloud
-        };
+        let entered_workspace = session.is_some();
 
         Self {
-            active_tab: initial_tab,
+            active_tab: AppTab::ProjectsCloud,
             datasets,
             dataset_error,
             pending_upload: Arc::new(Mutex::new(None)),
@@ -414,11 +408,8 @@ impl EnergySimApp {
             validation_report: None,
             parse_error: None,
             profile_agg: ProfileAggregation::Mean,
-            profile_day_filter: DayFilter::AllDays,
-            profile_overlay_weekday_sun: false,
             daily_profile: None,
-            weekday_profile: None,
-            sunday_profile: None,
+            show_validation_details: false,
             assumptions: OperatingAssumptions {
                 operating_days_per_year: 300,
                 shift_count: ShiftCount::Three,
@@ -438,6 +429,7 @@ impl EnergySimApp {
             audit_status_filter: AuditStatusFilter::All,
             audit_slot_filter: String::new(),
 
+            entered_workspace,
             sync_client,
             sync_config_error,
             file_cache,
@@ -480,6 +472,7 @@ impl EnergySimApp {
     pub fn load_uploaded_bytes(&mut self, filename: String, bytes: &[u8]) {
         self.parse_error = None;
         self.results.clear();
+        self.show_validation_details = false;
         let lower = filename.to_ascii_lowercase();
         let parsed = if lower.ends_with(".csv") {
             read_csv_table(bytes)
@@ -534,9 +527,9 @@ impl EnergySimApp {
         }
     }
 
-    pub fn load_sample_di(&mut self) {
+    pub fn load_sample_data(&mut self) {
         let sample = include_str!("../../sim-core/tests/fixtures/di_consumption.csv");
-        self.load_uploaded_bytes("sample_DI_consumption.csv".to_string(), sample.as_bytes());
+        self.load_uploaded_bytes("sample_consumption.csv".to_string(), sample.as_bytes());
         self.sim_params.consumption_inflator = 1.3;
         self.sim_params.retail_price_inflator = 1.05;
         self.offer_drafts = vec![OfferDraft::default_solar(1)];
@@ -555,6 +548,7 @@ impl EnergySimApp {
                     file.name.clone()
                 };
                 self.load_uploaded_bytes(name, bytes);
+                self.entered_workspace = true;
                 self.active_tab = AppTab::ImportProfile;
                 return;
             }
@@ -566,6 +560,7 @@ impl EnergySimApp {
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "dropped_file.csv".to_string());
                     self.load_uploaded_bytes(name, &bytes);
+                    self.entered_workspace = true;
                     self.active_tab = AppTab::ImportProfile;
                     return;
                 }
@@ -596,24 +591,12 @@ impl EnergySimApp {
     pub fn recompute_profile(&mut self) {
         if self.records.is_empty() {
             self.daily_profile = None;
-            self.weekday_profile = None;
-            self.sunday_profile = None;
             return;
         }
         self.daily_profile = Some(compute_daily_profile(
             &self.records,
             self.profile_agg,
-            self.profile_day_filter,
-        ));
-        self.weekday_profile = Some(compute_daily_profile(
-            &self.records,
-            self.profile_agg,
-            DayFilter::WeekdayOnly,
-        ));
-        self.sunday_profile = Some(compute_daily_profile(
-            &self.records,
-            self.profile_agg,
-            DayFilter::SundayOnly,
+            DayFilter::AllDays,
         ));
     }
 
@@ -867,6 +850,8 @@ impl EnergySimApp {
                 SyncEvent::SignedIn(sess) => {
                     self.login_password.clear();
                     self.session = Some(sess.clone());
+                    self.entered_workspace = true;
+                    self.active_tab = AppTab::ProjectsCloud;
                     self.sync_status = Some((
                         false,
                         format!(
@@ -888,6 +873,7 @@ impl EnergySimApp {
                 }
                 SyncEvent::SignedOut => {
                     self.session = None;
+                    self.entered_workspace = false;
                     self.sync_busy = None;
                     self.customers.clear();
                     self.selected_customer_id = None;
@@ -899,7 +885,7 @@ impl EnergySimApp {
                     self.compare_dataset_id = None;
                     self.cloud_offers.clear();
                     self.simulation_runs.clear();
-                    self.sync_status = Some((false, "Signed out.".to_string()));
+                    self.sync_status = None;
                 }
                 SyncEvent::CustomersLoaded(customers) => {
                     self.sync_busy = None;
